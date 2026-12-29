@@ -1,0 +1,135 @@
+// 128K demo: double-buffered sprites, a tune played from a paged bank inside
+// the interrupt, and a level table that lives in another bank.
+target 128
+
+sprite ball 16 by 16 shifts 8 {
+    ".....######....."
+    "...##......##..."
+    "..#..........#.."
+    ".#...####.....#."
+    ".#..##........#."
+    "#..##..........#"
+    "#..#...........#"
+    "#..#...........#"
+    "#..............#"
+    "#..............#"
+    "#..............#"
+    ".#............#."
+    ".#............#."
+    "..#..........#.."
+    "...##......##..."
+    ".....######....."
+}
+
+struct Ball { x: u16, y: u16, vx: i16, vy: i16, ox: u8[2], oy: u8[2] }   // 8.8 fixed point
+
+const N = 5
+var balls: Ball[N]
+var page: u8 = 0             // which half of ox/oy belongs to the buffer being drawn
+var beat: u8 = 0
+var note: u8 = 0
+
+bank 3 {
+    // Packed level data: start x, start y, vx.lo, vy.lo for each ball
+    table level: u8[N * 4] = [ 20, 40, 220, 0,   60, 60, 130, 0,   100, 30, 250, 0,   150, 80, 90, 0,   200, 50, 190, 0 ]
+
+    fn load_level() {
+        var s: u8* = &level
+        for b in balls {
+            b.x = word(*s++, 0)
+            b.y = word(*s++, 0)
+            b.vx = u16(*s++)
+            b.vy = u16(*s++)
+            b.ox[0] = b.x.hi
+            b.ox[1] = b.x.hi
+            b.oy[0] = b.y.hi
+            b.oy[1] = b.y.hi
+        }
+    }
+}
+
+bank 4 {
+    const C = 424
+    table tune: u16[16] = [C, C*4/5, C*2/3, C*4/5, C, C*3/4, C*3/5, C*3/4, C*8/9, C*3/4, C*3/5, C*3/4, C, C*2/3, C/2, C*2/3]
+
+    fn play_note() {
+        var p = tune[note & 15]
+        ay(0, p.lo)
+        ay(1, p.hi)
+        note += 1
+    }
+}
+
+interrupt fn frame() budget 1500 {
+    if beat == 0 {
+        beat = 8
+        ay(7, 0b00111110)
+        ay(8, 11)
+        // the interrupted bank comes back by itself
+        with bank 4 {
+            play_note()
+        }
+    }
+    beat -= 1
+}
+
+fn step() {
+    for b in balls {
+        b.x += b.vx
+        if b.x.hi >= 232 {
+            b.vx = -b.vx
+            b.x += b.vx
+        }
+        b.vy += 24
+        b.y += b.vy
+        if b.y.hi >= 170 {
+            b.y -= b.vy
+            b.vy = -b.vy
+        }
+    }
+}
+
+fn redraw() {
+    with bank 7 {
+        for b in balls {
+            draw ball at b.ox[page], b.oy[page] xor to back
+        }
+        for b in balls {
+            b.ox[page] = b.x.hi
+            b.oy[page] = b.y.hi
+            draw ball at b.x.hi, b.y.hi xor to back
+        }
+    }
+}
+
+// Paint the static scenery and first sprites on whichever screen is hidden.
+fn setup_screen() {
+    with bank 7 {
+        fill(back_scr(0, 0), 6144, 0)
+        fill(back_attr(0, 0), 768, ink(CYAN) | paper(BLACK) | BRIGHT)
+        fill(back_attr(0, 23), 32, ink(BLACK) | paper(GREEN))
+        print "BRIGHT 128K  BANKS + FLIP" at 3, 23 to back
+        for b in balls {
+            draw ball at b.ox[page], b.oy[page] xor to back
+        }
+    }
+}
+
+fn main() {
+    border BLACK
+    with bank 3 {
+        load_level()
+    }
+    setup_screen()
+    wait frame
+    flip
+    page = 1
+    setup_screen()
+    loop {
+        step()
+        redraw()
+        wait frame
+        flip
+        page ^= 1
+    }
+}

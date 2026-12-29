@@ -1,0 +1,68 @@
+// One source for four machines: prints a line from every bank it can use.
+//
+//   bright examples/banks.bri                        banks.z80, for the 128K
+//   bright examples/banks.bri --target scorpion256   banks-scorpion256.z80
+//   bright examples/banks.bri --target all           also for the Pentagon 512K and 1024K
+
+target 128, scorpion256, pentagon512, pentagon1024
+
+var row: u8 = 3
+
+// The text is in the bank that is mapped by the caller; this function is always there.
+fn line(s: u8*, c: u8) {
+    print s at 2, row colour c
+    row += 1
+}
+
+bank 1 {
+    table text1: u8[_] = "BANK 1: ON EVERY 128K"
+    // Code can live in a bank too.
+    fn frame_colour() {
+        border BLUE
+    }
+}
+bank 3 { table text3: u8[_] = "BANK 3: ALSO HERE" }
+bank 6 { table text6: u8[_] = "BANK 6: AND HERE" }
+
+// Only a machine with more than 8 banks has these.
+when BANKS > 8 {
+    bank 8  { table text8: u8[_] = "BANK 8: BEYOND 128K" }
+    bank 10 { table text10: u8[_] = "BANK 10: SAME LOW BITS AS 2" }
+    bank 13 { table text13: u8[_] = "BANK 13: SAME LOW BITS AS 5" }
+    bank 15 { table text15: u8[_] = "BANK 15: THE LAST OF 256K" }
+}
+when BANKS > 16 {
+    bank 16 { table text16: u8[_] = "BANK 16: BEYOND 256K" }
+    bank 31 { table text31: u8[_] = "BANK 31: THE LAST OF 512K" }
+}
+when BANKS > 32 {
+    bank 32 { table text32: u8[_] = "BANK 32: BEYOND 512K" }
+    bank 63 { table text63: u8[_] = "BANK 63: THE LAST OF 1024K" }
+}
+
+fn main() {
+    cls(ink(WHITE))
+    border BLACK
+    print u16(BANKS) at 2, 1 digits 2 colour WHITE | BRIGHT
+    print "BANKS OF 16K" at 5, 1 colour WHITE | BRIGHT
+    with bank 1 {
+        frame_colour()
+        line(&text1, CYAN)
+    }
+    with bank 3 { line(&text3, CYAN) }
+    with bank 6 { line(&text6, CYAN) }
+    if BANKS > 8 {
+        with bank 8  { line(&text8, YELLOW) }
+        with bank 10 { line(&text10, YELLOW) }
+        with bank 13 { line(&text13, YELLOW) }
+        with bank 15 { line(&text15, YELLOW) }
+    }
+    if BANKS > 16 {
+        with bank 16 { line(&text16, GREEN) }
+        with bank 31 { line(&text31, GREEN) }
+    }
+    if BANKS > 32 {
+        with bank 32 { line(&text32, MAGENTA) }
+        with bank 63 { line(&text63, MAGENTA) }
+    }
+}

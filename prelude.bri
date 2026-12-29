@@ -1,0 +1,119 @@
+// Bright standard library. Only what a program reaches is compiled in.
+
+// Colour bits for characters and background. With constants they cost nothing.
+inline fn ink(c: u8) -> u8 {
+    return c
+}
+
+inline fn paper(c: u8) -> u8 {
+    return c << 3
+}
+
+// Clear pixels to 0 and all 768 attribute cells to c, by pushing.
+fn cls(c: u8) {
+    var w = word(c, c)
+    stack $5B00 {
+        repeat 24 {
+            unroll 16 {
+                push w
+            }
+        }
+        w = 0
+        repeat 192 {
+            unroll 16 {
+                push w
+            }
+        }
+    }
+}
+
+// One ROM character at a cell address.
+fn glyph(c: u8, p: u8*) {
+    var f: u8* = $3C00 + u16(c) * 8
+    repeat 8 {
+        *p = *f++
+        down p in cell
+    }
+}
+
+// A string that ends with 0. "print" in the language calls this.
+fn print_str(s: u8*, p: u8*) {
+    loop {
+        var c = *s++
+        if c == 0 {
+            return
+        }
+        glyph(c, p)
+        p.lo += 1
+    }
+}
+
+// A number as five digits.
+fn print_num(v: u16, p: u8*) {
+    unroll 4 as i {
+        var c: u8 = '0'
+        while v >= pow(10, 4 - i) bound 9 {
+            v -= pow(10, 4 - i)
+            c += 1
+        }
+        glyph(c, p)
+        p.lo += 1
+    }
+    glyph(v.lo + '0', p)
+}
+
+// For "print ... digits N".
+table powers_of_ten: u16[4] = [10000, 1000, 100, 10]
+
+// Colour w x h cells, for "print ... colour C".
+fn tint(a: u8*, w: u8, h: u8, c: u8) {
+    repeat h bound 9 {
+        var q = a
+        repeat w bound 32 {
+            *q++ = c
+        }
+        a += 32
+    }
+}
+
+// 8 x 8 bit multiply, 16-bit result.
+fn mul(a: u8, b: u8) -> u16 {
+    var r: u16 = 0
+    var m: u16 = b
+    repeat 8 {
+        r <<= 1
+        if a & 128 != 0 {
+            r += m
+        }
+        a <<= 1
+    }
+    return r
+}
+
+var rnd_state: u16 = $ACE1
+// A random byte from a 16-bit xorshift generator.
+fn rnd() -> u8 {
+    var x: u16 = rnd_state
+    x ^= x << 7
+    x ^= x >> 9
+    x ^= x << 8
+    rnd_state = x
+    return x.hi
+}
+
+// The register that counts memory refreshes: 7 bits that nobody can predict when a player is involved.
+// Good for a seed; two reads close together are related.
+inline fn refresh() -> u8 {
+    var v: u8
+    asm {
+        ld a,r
+        ld {v},a
+    }
+    return v
+}
+
+// Write one AY register.
+inline fn ay(r: u8, v: u8) {
+    out $FFFD, r
+    out $BFFD, v
+}

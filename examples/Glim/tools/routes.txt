@@ -1,0 +1,11 @@
+OK room 0 steps 292 time 854 nodes 6986 7s maxstep 44142T keys jr w jr l1 jr l8 dw j7l w jl l4 jl jr jr w jr l1 w jl r1 r4 jr l4 w jl w jl r8 jr jr
+OK room 1 steps 388 time 824 nodes 1651 1s maxstep 47141T keys jr jr jr jr r4 l1 w jl r1 j7l r1 r1 r4 jr j7r l8 jl l4 l8 l8 l8 w jl r4 w l4 jr l4 r1 w j7r jr l4 r1 w jr l8 jl l4 r1 w jr l8 jl jl
+OK room 2 steps 699 time 650 nodes 318854 168s maxstep 52793T keys r1 w jr l8 w jl r1 dw wait j j7r r1 w jr l1 j w jl r1 jl r1 r1 dw r4 w jr l1 l1 l1 f wait w r1 dw l1 j l8 j7r l1 dw j r1 w dw l1 dw r1 dw j dw j7l r1 j r8 dw j7l r1 jr r1 j7r l1 j wait r1 dw jl r1 j7r l1 j7l r1 jr r1 dw r8 w r4 jr w jr l1 w jl w jl r1 r1 j7l w j7l w jl r1 jl l4
+OK room 3 steps 452 time 774 nodes 172072 116s maxstep 53519T keys l1 l4 w dw jl r1 dw jl r1 jr f j j7l r1 w jr l1 jr l4 w j7l w jl r1 r1 w j7r l1 w jl r1 r1 dw r1 l1 j jr l1 dw j j w jl r1 jr r1 r8 jr jr jr r8 r8 jr r1 r8 jr
+OK room 4 steps 281 time 859 nodes 23980 18s maxstep 54380T keys r1 l1 w j7l w j7l jl r1 r4 dw jr r1 jr l1 l1 l4 w jl dw l4 j j w jl r4 w l1 j7r l4 r1 j w jr l8 jl l4
+OK room 5 steps 345 time 827 nodes 3302 4s maxstep 49993T keys jr w jr l1 jr l8 jl jl jr l1 jr jr jr jr w jr l4 jl r1 r4 w jr w jr l1 w jl r1 w jr l4 r1 w j7r l4 jl l4
+OK room 6 steps 281 time 859 nodes 12447 12s maxstep 64346T keys r1 w jr l1 jr l4 r1 w j7r w jr l8 jl r1 jl l1 jr w l1 w jl r4 jr dw l1 w j7l r1 j j w j7r l4 jl
+OK room 7 steps 326 time 837 nodes 61802 54s maxstep 58557T keys jr r1 r4 w jr l1 w jl r1 j7l l8 r1 w jr l1 jr r1 r8 jr r4 l1 w jl r8 l1 w jl r4 l1 w j7l r1 r4 jr r1 r4 dw r8 jr r8 jr jr r4
+OK room 8 steps 311 time 844 nodes 3966 3s maxstep 63479T keys jr r1 r4 r8 w jr l1 jr r4 dw r8 l1 l1 w r1 jl w jl r1 j7l r8 jr r8 l4 dw l8 jl jl w jl l8 jl l8 l4 jl l4 jl
+OK room 9 steps 402 time 799 nodes 144586 107s maxstep 70063T keys l4 l8 jl l4 r1 w r1 j7r f jr r1 l1 dw l4 l8 dw l8 w l1 jl l1 r1 w jr l4 dw j7l j7r j w l1 w r1 r1 j7r jr w l1 w dw w jl dw r1 w jr l1 w jl r8 w jr r1 r1 w w jr l1 j
+OK room 10 steps 108 time 546 nodes 75 0s maxstep 39146T keys jr jr jr r8 jr r4 jr jr jr

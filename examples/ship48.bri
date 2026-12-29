@@ -1,0 +1,89 @@
+// 48K demo: an interrupt-driven starfield with a pre-shifted, masked ship.
+// Q/A up/down, O/P left/right.
+target 48
+
+struct Star { p: u8*, x: u8, y: u8, speed: u8 }
+
+const STARS = 24
+var stars: Star[STARS]
+var ticks: u8 = 0          // written by the interrupt
+var x: u8 = 40
+var y: u8 = 88
+
+table rows: u8*[192] split = |y| scr(0, y)
+table pixel: u8[8] aligned  = |i| 128 >> i
+
+sprite ship 24 by 13 masked shifts 4 {
+    "ooo....................."
+    "o##ooo.................."
+    "o#####oo................"
+    ".o######oo.............."
+    ".oo#######ooooo........."
+    "ooo###########oooo......"
+    "o###oo############oooo.."
+    "ooo###########oooo......"
+    ".oo#######ooooo........."
+    ".o######oo.............."
+    "o#####oo................"
+    "o##ooo.................."
+    "ooo....................."
+}
+
+interrupt fn frame() budget 200 {
+    ticks += 1
+}
+
+// Move every star left and redraw it with xor.
+fn move_stars() budget 12000 {
+    for s in stars {
+        *s.p ^= pixel[s.x & 7]
+        s.x -= s.speed
+        var p: u8* = rows[s.y]
+        p.lo |= s.x >> 3
+        s.p = p
+        *p ^= pixel[s.x & 7]
+    }
+}
+
+fn init_stars() {
+    for s in stars {
+        s.x = rnd()
+        s.y = (rnd() & 127) + 32
+        s.speed = (rnd() & 3) + 1
+        var p: u8* = rows[s.y]
+        p.lo |= s.x >> 3
+        s.p = p
+        *p ^= pixel[s.x & 7]
+    }
+}
+
+fn steer() {
+    if key(Q) && y > 34 {
+        y -= 2
+    }
+    if key(A) && y < 144 {
+        y += 2
+    }
+    if key(O) && x > 2 {
+        x -= 2
+    }
+    if key(P) && x < 220 {
+        x += 2
+    }
+}
+
+fn main() {
+    cls(ink(WHITE) | paper(BLACK) | BRIGHT)
+    border BLACK
+    fill(attr(0, 0), 32, ink(YELLOW) | paper(BLUE) | BRIGHT)
+    print "BRIGHT 48K" at 1, 0
+    init_stars()
+    loop {
+        wait frame
+        draw ship at x, y erase
+        move_stars()
+        steer()
+        draw ship at x, y mask
+        print u16(ticks) at 26, 0
+    }
+}

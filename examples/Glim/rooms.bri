@@ -1,0 +1,173 @@
+// GLIM rooms: 11 rows of 15 blocks.
+//   # stone   o brick   . empty   @ Glim   G gate   K ember key
+//   a coin  b ring  c gem  d crown  f oil  t hourglass  n pixie bell
+//   A B C D F T N    the same thing hidden inside a brick
+//   S a star hidden inside a brick: it leads to the bonus room
+//   m w moth flying right/left   x toad   r crab   s z spark clockwise/other way
+//   i imp nest   j hunter nest   > < stone maw   ^ thorn fire
+const ROOMS = 10          // rooms of the tower; the ending comes after the last one
+const BONUS = ROOMS       // the bonus room, reached by finding a star
+const TITLE = ROOMS + 1   // the title screen is a room too
+// To add a room, put it before the bonus room, give it a name and raise ROOMS.
+
+table rooms: u8[ROOMS + 2][11][15] = [
+ // First Light
+ [ "...............",
+   "...............",
+   ".......G.......",
+   ".....#ooo#.....",
+   "..a.........a..",
+   "..oo...f...oo..",
+   "......oBo......",
+   "...............",
+   "K..o.......o...",
+   "#oo#..ooo..#oo#",
+   "..@........r..." ],
+
+ // Moth Loft
+ [ "G..............",
+   "##o.........b..",
+   "......m.....oo.",
+   "...oo.....oo...",
+   ".a.............",
+   ".oo..#oCo#.....",
+   "..........w....",
+   "....oo.....oo.a",
+   "..........K..oo",
+   "...#oo#..#o#...",
+   "@....t........." ],
+
+ // Spark Well
+ [ "......G........",
+   "....#oo#.......",
+   ".b...........b.",
+   ".#o..s...z..o#.",
+   "....#######....",
+   "....#..K..#....",
+   "....#..o..#....",
+   "....#oSoBo#....",
+   "...............",
+   ".oo..f...t..oo.",
+   ".......@......." ],
+
+ // Crab Walk
+ [ "K.....r........",
+   "oooo#oooo#oo...",
+   "...............",
+   "...........a.a.",
+   "...oo#oooo#oooo",
+   "...............",
+   "b.b...r........",
+   "oooo#oNoo#oo...",
+   "...........r...",
+   "..@.......ooo.G",
+   "oooo#oooo#ooooo" ],
+
+ // Stone Maws
+ [ "..G............",
+   ".#o#...a...a...",
+   ">.............<",
+   "....oo.oo.oo...",
+   "...............",
+   "...b...K...b...",
+   ">.....ooo.....<",
+   "..oo...C...oo..",
+   "...............",
+   ".oo..f.@.t..oo.",
+   "....#oooooo#..." ],
+
+ // The Nest
+ [ "...i......G....",
+   "..........oo...",
+   ".a.......^.....",
+   "ooo...oooo.....",
+   "..............b",
+   ".....t.......oo",
+   "..oo.......^...",
+   "......oDo..ooo.",
+   "K..............",
+   "oo..o#ooo#...f.",
+   "@..........r..." ],
+
+ // Toad Hall
+ [ "G......x.......",
+   "oo...oooo......",
+   "........a......",
+   "...x....oo...b.",
+   "..ooo........oo",
+   ".a......x......",
+   ".oo....oooo....",
+   "............C..",
+   "..K...S...t....",
+   "..oo.....oo....",
+   "@....f.......x." ],
+
+ // Crossfire
+ [ ">......K......<",
+   "......ooo......",
+   ".s...........z.",
+   ".ooo.......ooo.",
+   "...b.......b...",
+   ">.....#N#.....<",
+   "...oo.....oo...",
+   ".a....^.^....a.",
+   ".oo...###...oo.",
+   "..f.........t..",
+   "@.............G" ],
+
+ // Hunted
+ [ "j.............j",
+   "...o#ooooo#o...",
+   "...o..r..d.o...",
+   "...o#ooooo#o...",
+   "...............",
+   "G....b...b....K",
+   "oo..oo.^.oo..oo",
+   "......ooo......",
+   "..t.........f..",
+   ".oo..oDo..n.oo.",
+   "......@........" ],
+
+ // The Dark Lamp
+ [ "......>G<......",
+   "......ooo......",
+   ".m.....o.....w.",
+   "..oo...o...oo..",
+   "..x.........x..",
+   ".ooo.#oCo#.ooo.",
+   "......s.z......",
+   "..b..#####..b..",
+   "^.oo...K...oo.^",
+   "ooo...ooo...ooo",
+   ".f.....@.....t." ],
+
+ // Glowworm Cave, the bonus room
+ [ "..b.b.b.b.b.b..",
+   "...............",
+   "..a.a.a.a.a.a..",
+   "...............",
+   ".ooo.CoDoC.ooo.",
+   "...............",
+   "b.a.b.a.b.a.b.a",
+   "...............",
+   "ooo..n...n..ooo",
+   ".......K.......",
+   "@.............G" ],
+
+ // title screen
+ [ "ooo.o..o.o...o.",
+   "o...o..o.oo.oo.",
+   "o.o.o..o.o.o.o.",
+   "o.o.o..o.o...o.",
+   "ooo.oo.o.o...o.",
+   "...............",
+   "...............",
+   "...............",
+   "...............",
+   "..^.........^..",
+   "...r...x......." ] ]
+
+table names: u8*[ROOMS + 1] = [
+    "FIRST LIGHT", "MOTH LOFT", "SPARK WELL", "CRAB WALK", "STONE MAWS",
+    "THE NEST", "TOAD HALL", "CROSSFIRE", "HUNTED", "THE DARK LAMP",
+    "BONUS ROOM" ]

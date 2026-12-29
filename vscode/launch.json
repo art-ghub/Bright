@@ -1,0 +1,36 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "type": "dezog",
+            "request": "launch",
+            "name": "Bright: this file, 48K or 128K",
+            "remoteType": "cspect",
+            "cspect": { "port": 14000 },
+            "rootFolder": "${fileDirname}",
+            "sjasmplus": [{ "path": "${fileBasenameNoExtension}.sld" }],
+            "load": "${fileBasenameNoExtension}.z80",
+            "preLaunchTask": "bright: build this file",
+            "startAutomatically": false
+        },
+        {
+            "type": "dezog",
+            "request": "launch",
+            "name": "Bright: this file, already open in a bigger machine",
+            "remoteType": "cspect",
+            "cspect": { "port": 14000 },
+            "rootFolder": "${fileDirname}",
+            "sjasmplus": [{ "path": "${fileBasenameNoExtension}-${input:machine}.sld" }],
+            "execAddress": "start",
+            "startAutomatically": false
+        }
+    ],
+    "inputs": [
+        {
+            "id": "machine",
+            "type": "pickString",
+            "description": "Built with --target",
+            "options": ["scorpion256", "pentagon512", "pentagon1024"]
+        }
+    ]
+}

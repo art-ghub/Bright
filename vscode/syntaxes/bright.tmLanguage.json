@@ -1,0 +1,500 @@
+{
+  "$schema": "https://raw.githubusercontent.com/martinring/tmlanguage/master/tmlanguage.json",
+  "name": "Bright",
+  "scopeName": "source.bright",
+  "patterns": [
+    {
+      "include": "#comments"
+    },
+    {
+      "include": "#asm"
+    },
+    {
+      "include": "#drawing"
+    },
+    {
+      "include": "#names"
+    },
+    {
+      "include": "#show"
+    },
+    {
+      "include": "#function"
+    },
+    {
+      "include": "#declaration"
+    },
+    {
+      "include": "#strings"
+    },
+    {
+      "include": "#numbers"
+    },
+    {
+      "include": "#keywords"
+    },
+    {
+      "include": "#types"
+    },
+    {
+      "include": "#constants"
+    },
+    {
+      "include": "#calls"
+    },
+    {
+      "include": "#operators"
+    }
+  ],
+  "repository": {
+    "comments": {
+      "patterns": [
+        {
+          "match": "(//)\\s*((?:LOGPOINT|ASSERTION|WPMEM)\\b.*)$",
+          "name": "comment.line.double-slash.bright",
+          "captures": {
+            "2": {
+              "name": "keyword.other.debugger.bright"
+            }
+          }
+        },
+        {
+          "name": "comment.line.double-slash.bright",
+          "match": "//.*$"
+        }
+      ]
+    },
+    "strings": {
+      "patterns": [
+        {
+          "name": "string.quoted.double.bright",
+          "match": "\"[^\"\\n]*\""
+        },
+        {
+          "name": "constant.character.bright",
+          "match": "'[^'\\n]'"
+        },
+        {
+          "name": "invalid.illegal.string.bright",
+          "match": "\"[^\"\\n]*$"
+        }
+      ]
+    },
+    "numbers": {
+      "patterns": [
+        {
+          "name": "constant.numeric.hex.bright",
+          "match": "\\$[0-9a-fA-F_]+|\\b0x[0-9a-fA-F_]+"
+        },
+        {
+          "name": "constant.numeric.binary.bright",
+          "match": "\\b0b[01_]+"
+        },
+        {
+          "name": "constant.numeric.decimal.bright",
+          "match": "\\b\\d[\\d_]*(?:\\.\\d+)?"
+        }
+      ]
+    },
+    "function": {
+      "match": "\\b(fn)\\s+([A-Za-z_]\\w*)",
+      "captures": {
+        "1": {
+          "name": "keyword.declaration.function.bright"
+        },
+        "2": {
+          "name": "entity.name.function.bright"
+        }
+      }
+    },
+    "declaration": {
+      "patterns": [
+        {
+          "match": "\\b(struct|enum|bits)\\s+([A-Za-z_]\\w*)(?=\\s*\\{)",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.type.bright"
+            },
+            "2": {
+              "name": "entity.name.type.bright"
+            }
+          }
+        },
+        {
+          "match": "\\b(var|table|const|font|sprite)\\s+([A-Za-z_]\\w*)",
+          "captures": {
+            "1": {
+              "name": "keyword.declaration.bright"
+            },
+            "2": {
+              "name": "variable.other.definition.bright"
+            }
+          }
+        }
+      ]
+    },
+    "keywords": {
+      "patterns": [
+        {
+          "name": "storage.modifier.bright",
+          "match": "\\b(?:aligned|split)\\b|\\bin\\s+(?:shadow\\s+)?(?:mem|ix[hl]?|iy[hl]?|bc|de|hl|[bcdehl])\\b(?=\\s*[=,){\\n]|\\s*$)"
+        },
+        {
+          "name": "keyword.control.bright",
+          "match": "\\b(?:if|else|match|while|loop|repeat|for|in|unroll|break|continue|return|bound|step|as)\\b"
+        },
+        {
+          "name": "keyword.control.import.bright",
+          "match": "\\b(?:import|incbin)\\b"
+        },
+        {
+          "name": "keyword.other.statement.bright",
+          "match": "(?<=^|[{}:])\\s*\\b(?:border|out|push|stack|critical|flip|down)\\b|\\bwith\\s+bank\\b|\\bwait\\s+frame\\b|\\bassert\\b"
+        },
+        {
+          "name": "keyword.declaration.bright",
+          "match": "^\\s*\\b(?:target|when|memory|bank|org)\\b|\\b(?:interrupt|inline|fn|var|table|const|struct|enum|bits|sprite|font)\\b"
+        },
+        {
+          "name": "keyword.other.option.bright",
+          "match": "\\b(?:at|to|by|shifts|masked|frames|mirrored|loose|proportional|cost|budget|bound|interrupts|off)\\b(?!\\s*[=.\\[(:,)])"
+        }
+      ]
+    },
+    "types": {
+      "patterns": [
+        {
+          "name": "storage.type.bright",
+          "match": "\\b(?:u8|i8|u16|i16|bool)\\b"
+        },
+        {
+          "match": "\\b([A-Z][A-Za-z0-9_]*[a-z]\\w*)(?:(\\.)(\\w+))?",
+          "captures": {
+            "1": {
+              "name": "entity.name.type.bright"
+            },
+            "3": {
+              "name": "variable.other.enummember.bright"
+            }
+          }
+        },
+        {
+          "match": "(:|->)\\s*([A-Z]\\w*)",
+          "captures": {
+            "1": {
+              "name": "keyword.operator.bright"
+            },
+            "2": {
+              "name": "entity.name.type.bright"
+            }
+          }
+        }
+      ]
+    },
+    "constants": {
+      "patterns": [
+        {
+          "name": "constant.language.bright",
+          "match": "\\b(?:true|false|BLACK|BLUE|RED|MAGENTA|GREEN|CYAN|YELLOW|WHITE|BRIGHT|FLASH|MIRROR|UPSIDE|TARGET|BANKS|MACHINE|SPECTRUM48|SPECTRUM128|SCORPION256|PENTAGON512|PENTAGON1024)\\b"
+        },
+        {
+          "name": "constant.language.bright",
+          "match": "\\b(?:scorpion256|pentagon512|pentagon1024)\\b"
+        },
+        {
+          "name": "variable.other.constant.bright",
+          "match": "\\b[A-Z][A-Z0-9_]+\\b"
+        }
+      ]
+    },
+    "calls": {
+      "patterns": [
+        {
+          "name": "support.function.bright",
+          "match": "\\b(?:scr|cell|attr|back_scr|back_cell|back_attr|key|word|ptr|high|low|abs|distance|pop|fill|copy|cls|sin|cos|min|max|round|int|pow|len|sizeof|ink|paper|rnd)\\b(?=\\s*\\()"
+        },
+        {
+          "name": "entity.name.function.call.bright",
+          "match": "\\b[A-Za-z_]\\w*(?=\\s*\\()"
+        }
+      ]
+    },
+    "operators": {
+      "match": "\\.\\.|->|\\+\\+|<<=?|>>=?|&&|\\|\\||[-+&|^=!<>]=|[-+*/%&|^~!<>=]",
+      "name": "keyword.operator.bright"
+    },
+    "names": {
+      "begin": "\\b(enum|bits)\\s+([A-Za-z_]\\w*)\\s*(\\{)",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.declaration.type.bright"
+        },
+        "2": {
+          "name": "entity.name.type.bright"
+        }
+      },
+      "end": "\\}",
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "match": "(?:(?<=[{,])|^)\\s*([A-Za-z_]\\w*)",
+          "captures": {
+            "1": {
+              "name": "variable.other.enummember.bright"
+            }
+          }
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#constants"
+        },
+        {
+          "include": "#calls"
+        },
+        {
+          "include": "#operators"
+        }
+      ]
+    },
+    "show": {
+      "patterns": [
+        {
+          "begin": "(?<=^|[{}:])\\s*\\b(draw)\\b(?=\\s+[A-Za-z_*])",
+          "beginCaptures": {
+            "1": {
+              "name": "keyword.other.statement.bright"
+            }
+          },
+          "end": "(?=[}]|//)|$",
+          "patterns": [
+            {
+              "match": "\\G\\s*([A-Za-z_]\\w*)",
+              "captures": {
+                "1": {
+                  "name": "variable.other.bright"
+                }
+              }
+            },
+            {
+              "match": "\\b(to)\\s+(back)\\b",
+              "captures": {
+                "1": {
+                  "name": "keyword.other.option.bright"
+                },
+                "2": {
+                  "name": "keyword.other.option.bright"
+                }
+              }
+            },
+            {
+              "match": "\\b(to|font)\\s+([A-Za-z_]\\w*)",
+              "captures": {
+                "1": {
+                  "name": "keyword.other.option.bright"
+                },
+                "2": {
+                  "name": "variable.other.bright"
+                }
+              }
+            },
+            {
+              "name": "keyword.other.option.bright",
+              "match": "(?<!\\.)\\b(?:at|set|or|xor|mask|erase|flip)\\b(?!\\.)"
+            },
+            {
+              "include": "#strings"
+            },
+            {
+              "include": "#numbers"
+            },
+            {
+              "include": "#types"
+            },
+            {
+              "include": "#constants"
+            },
+            {
+              "include": "#calls"
+            },
+            {
+              "include": "#operators"
+            }
+          ]
+        },
+        {
+          "begin": "(?<=^|[{}:])\\s*\\b(print)\\b(?!\\s*[=.\\[])",
+          "beginCaptures": {
+            "1": {
+              "name": "keyword.other.statement.bright"
+            }
+          },
+          "end": "(?=[}]|//)|$",
+          "patterns": [
+            {
+              "match": "\\b(to)\\s+(back)\\b",
+              "captures": {
+                "1": {
+                  "name": "keyword.other.option.bright"
+                },
+                "2": {
+                  "name": "keyword.other.option.bright"
+                }
+              }
+            },
+            {
+              "match": "\\b(to|font)\\s+([A-Za-z_]\\w*)",
+              "captures": {
+                "1": {
+                  "name": "keyword.other.option.bright"
+                },
+                "2": {
+                  "name": "variable.other.bright"
+                }
+              }
+            },
+            {
+              "name": "keyword.other.option.bright",
+              "match": "(?<!\\.)\\b(?:at|pixel|digits|colour)\\b(?!\\.)"
+            },
+            {
+              "include": "#strings"
+            },
+            {
+              "include": "#numbers"
+            },
+            {
+              "include": "#types"
+            },
+            {
+              "include": "#constants"
+            },
+            {
+              "include": "#calls"
+            },
+            {
+              "include": "#operators"
+            }
+          ]
+        }
+      ]
+    },
+    "drawing": {
+      "begin": "\\b(sprite|font)\\s+([A-Za-z_]\\w*)(?=[^\\n{]*\\{)",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.declaration.bright"
+        },
+        "2": {
+          "name": "variable.other.definition.bright"
+        }
+      },
+      "end": "\\}",
+      "patterns": [
+        {
+          "include": "#comments"
+        },
+        {
+          "begin": "\\{",
+          "end": "(?=\\})",
+          "patterns": [
+            {
+              "include": "#comments"
+            },
+            {
+              "match": "\"[#.o ]*\"",
+              "name": "string.quoted.double.picture.bright"
+            },
+            {
+              "include": "#strings"
+            }
+          ]
+        },
+        {
+          "include": "#strings"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "include": "#keywords"
+        }
+      ]
+    },
+    "asm": {
+      "begin": "\\b(asm)\\b([^{\\n]*)(\\{)",
+      "beginCaptures": {
+        "1": {
+          "name": "keyword.other.asm.bright"
+        },
+        "2": {
+          "patterns": [
+            {
+              "include": "#numbers"
+            },
+            {
+              "include": "#keywords"
+            }
+          ]
+        }
+      },
+      "end": "\\}",
+      "contentName": "meta.embedded.asm.bright",
+      "patterns": [
+        {
+          "name": "comment.line.semicolon.bright",
+          "match": ";.*$"
+        },
+        {
+          "match": "(\\{)(\\w+)(\\})",
+          "captures": {
+            "2": {
+              "name": "variable.parameter.bright"
+            }
+          }
+        },
+        {
+          "name": "constant.character.bright",
+          "match": "'[^'\\n]'(?!\\w)"
+        },
+        {
+          "match": "(?:^|(?<=\\|))\\s*(\\w+)(:)",
+          "captures": {
+            "1": {
+              "name": "entity.name.label.bright"
+            }
+          }
+        },
+        {
+          "name": "keyword.control.asm.bright",
+          "match": "(?i)\\b(?:jp|jr|djnz|call|ret|reti|retn|rst)\\b"
+        },
+        {
+          "name": "keyword.mnemonic.asm.bright",
+          "match": "(?i)\\b(?:ld|ldi|ldir|ldd|lddr|push|pop|ex|exx|add|adc|sub|sbc|and|or|xor|cp|inc|dec|neg|cpl|ccf|scf|daa|rlca|rrca|rla|rra|rlc|rrc|rl|rr|sla|sra|srl|sll|rld|rrd|bit|set|res|in|ini|inir|ind|indr|out|outi|otir|outd|otdr|cpi|cpir|cpd|cpdr|nop|halt|di|ei|im|db|dw|ds)\\b"
+        },
+        {
+          "name": "variable.language.register.bright",
+          "match": "(?i)\\baf'|\\b(?:af|bc|de|hl|ix[hl]?|iy[hl]?|sp|pc|[abcdehlir])\\b'?"
+        },
+        {
+          "name": "constant.language.condition.bright",
+          "match": "(?i)\\b(?:nz|z|nc|po|pe|p|m)\\b"
+        },
+        {
+          "include": "#numbers"
+        },
+        {
+          "name": "keyword.operator.bright",
+          "match": "[-+*/&|()]"
+        }
+      ]
+    }
+  }
+}

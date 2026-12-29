@@ -1,0 +1,2420 @@
+// An isometric adventure engine for the 48K Spectrum, to see how Bright compares with hand-written assembly.
+//
+// It follows the rules of Knight Lore closely enough to be compared with it move by move (tools/compare.py).
+// The code is new; the graphics, rooms and tunes come from data.bri, which is not part of the project.
+target 48
+import "data.bri"
+
+memory {
+    spare      $5B00..$5B4F
+    stack      $5B50..$5B9F
+    vars       $5BA0..$60FF
+    program    $6100..$D8FF
+    buffer     $D900..$F0FF
+    shifts     $F100            // up to $FFFF
+    interrupts off              // so the system variables are free as well
+}
+
+// ------------------------------------------------------------------ things
+
+bits Flags { arch, ghost, moves, walks, draw, wipe, mirror, upside }
+bits Hits { x, y, z, jumping }            // what stopped it in this frame; the high half counts the way through an arch
+bits Info { east, north, up, touched, dying = 5, dead, deadly }
+
+struct Thing {
+    pic: u8, x: u8, y: u8, z: u8          // the middle of the floor area, and the bottom
+    w: u8, d: u8, h: u8, flags: Flags     // half the width, half the depth, the height
+    room: u8
+    dx: i8, dy: i8, dz: i8
+    hits: Hits, info: Info
+    ax: i8, ay: i8                        // a push towards the middle of an arch
+    px: i8, py: i8                        // from the position to the corner of the picture
+    count: u8, mark: u8
+    from: Treasure*
+    bytes: u8, lines: u8, sx: u8, sy: u8  // on the screen: size, left edge, and bottom counted from below
+    obytes: u8, olines: u8, ox: u8, oy: u8   // the same one frame ago
+}
+
+struct Treasure {
+    pic: u8, x0: u8, y0: u8, z0: u8, room0: u8
+    x: u8, y: u8, z: u8, room: u8
+}
+
+struct Held { pic: u8, flags: Flags, from: Treasure* }
+struct Note { low: u8, high: u8, long: u8 }
+struct Area { x: u8, y: u8, w: u8, h: u8 }
+struct Row { pic: u8, flags: Flags, x: u8, y: u8, n: u8, dx: i8, dy: i8 }
+struct Patch { at: u8*, w: u8, h: u8, colour: u8 }
+struct Line { x: u8, y: u8, colour: u8, text: u8* }
+struct Wire { port: u8, mask: u8, does: Keys }
+
+const THINGS = 40
+const FIRST = 4                           // 0 and 1 are the player's legs and body, 2 and 3 treasures
+const CAULDRON_ROOM = 136
+const NEEDED = 14
+
+var things: Thing[THINGS] at vars
+var picture: u8[6144] at buffer aligned
+
+var queue: Thing*[THINGS] at spare
+var queued: u8 at vars
+var start: Thing[2] at vars               // the player as he came into the room
+var held: Held[4] at vars                 // 0 is on its way in, 1 to 3 are shown
+var visited: u8[32] at vars
+
+var seed: u8
+var clock: u16 at vars
+var chance: u8 at vars
+var burn: u8 at vars
+var method: u8 = 0                        // bits 1 and 2: the device; bit 3: directions instead of turning
+var input: u8 at vars
+var size_x: u8 at vars
+var size_y: u8 at vars
+var size_z: u8 at vars
+var ink_now: u8 at vars
+var lives: u8 at vars
+var days: u8 at vars
+var brewed: u8 at vars                    // treasures in the cauldron
+var finished_brew: u8 at vars
+var falling_in: u8 at vars                // a treasure is on its way into the cauldron
+var changing: u8 at vars                  // turning from man to wolf or back: 1, or the old picture
+var gate_moves: u8 at vars
+var gate_count: u8 at vars
+var ball_top: u8 at vars
+var spike_falls: u8 at vars
+var spikes_rest: u8 at vars
+var rising: u8 at vars
+var room_new: u8 at vars
+var room_first: u8 at vars
+var pressed: u8 at vars
+var held_new: u8 at vars
+var drawn: u8 at vars
+var turn: u8 at vars
+
+enum Leave { STAY, ROOM, OVER }
+var leave: Leave at vars
+
+// where the sun or moon is
+var sky: u8 at vars
+var sky_x: u8 at vars
+
+bits Keys { left, right, forward, jump, grab, drop }
+
+// ------------------------------------------------------------------ sound
+
+fn click(n: u8) {
+    out $FE, 16
+    repeat n { }
+    out $FE, 0
+    repeat n { }
+}
+
+fn buzz(n: u8, times: u8) {
+    repeat times {
+        click(n)
+    }
+}
+
+fn beep() {
+    buzz(128, 16)
+}
+
+fn hum(n: u8) {
+    var m = ~n
+    buzz(m << 2 | m >> 6, 6)
+}
+
+fn hum_x(o: Thing*) {
+    hum(o.x)
+}
+
+fn hum_y(o: Thing*) {
+    hum(o.y)
+}
+
+fn hum_z(o: Thing*) {
+    hum(o.z)
+}
+
+fn hum_all(o: Thing*) {
+    hum(o.x + o.y + o.z)
+}
+
+// Noise made of the bytes of the ROM.
+inline fn crackle(from: u8*, n: u8, times: u8, low: u8, high: u8) {
+    var p = from
+    repeat n {
+        buzz(*p++ & low | high, times)
+    }
+}
+
+fn sparkle(o: Thing*) {
+    crackle($1234, ~o.pic & 31, 2, 255, 0)
+}
+
+fn bump() {
+    crackle(0, 4, 3, 255, $C0)
+}
+
+fn rattle() {
+    crackle(ptr(word(clock.lo & 31, chance)), 16, 2, 127, 0)
+}
+
+fn appear(o: Thing*) {
+    var n: u8 = (o.pic << 2) & 31 | 3
+    repeat n as i {
+        click(i << 2 | i >> 6)
+    }
+}
+
+fn leap() {
+    repeat 32 as i {
+        click(i >> 5 | i << 3)
+    }
+}
+
+fn change_noise(o: Thing*) {
+    var n: u8 = (o.pic << 3 & 24) + 16
+    repeat n as i {
+        click((i ^ $55) + i)
+    }
+}
+
+table flicker: u8[8] = [$A0, $B0, $C0, $90, $A0, $E0, $80, $60]
+
+// One step of somebody who walks. The pitch depends on where he is.
+fn step(o: Thing*, pitch: u8, beat: u8) {
+    if beat & 2 != 0 {
+        pitch = ~o.z >> 1
+    }
+    var far: u8 = (o.x >> 1) + ((0 - o.y) >> 1)
+    buzz(pitch, far >> 4)
+}
+
+fn play_note(note: u8) {
+    var long: u8 = (note >> 6) + 1
+    note &= 63
+    var n: Note* = &notes[note]
+    var periods: u16 = 0
+    repeat long bound 4 {
+        periods += n.long
+    }
+    repeat periods bound 1000 {
+        out $FE, 0
+        var low = n.low
+        repeat n.high bound 11 {
+            repeat low { }
+            low = 0
+        }
+        out $FE, 16
+        low = n.low
+        repeat n.high bound 11 {
+            repeat low { }
+            low = 0
+        }
+    }
+}
+
+fn any_key() -> u8 {
+    return ~in($00FE) & 31
+}
+
+fn play(tune: u8*, until_key: u8) {
+    while *tune != 255 {
+        if until_key != 0 && any_key() != 0 {
+            return
+        }
+        play_note(*tune)
+        tune += 1
+    }
+}
+
+fn wait_key() {
+    repeat 8 {
+        repeat 65536 {
+            if any_key() != 0 {
+                return
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------ pictures
+
+// Draw a picture in the buffer, y counted from the bottom.
+fn stamp(pic: u8, flags: u8, x: u8, y: u8) {
+    var p = pics[pic]
+    draw *p at x, 192 - y - p[1] mask to picture flip flags
+}
+
+fn clear(at: u8*, n: u16) {
+    fill(at, n, 0)
+}
+
+// A part of the screen: x and w in bytes, y and h in lines. The next two functions work on it.
+var part: Area at vars
+
+fn set_part(x: u8, y: u8, w: u8, h: u8) {
+    part.x = x
+    part.y = y
+    part.w = w
+    part.h = h
+}
+
+fn in_buffer() -> u8* {
+    return &picture + word(part.y >> 3, part.y << 5 | part.x)
+}
+
+fn wipe_part() {
+    if part.h == 0 { return }
+    var at = in_buffer()
+    repeat part.h bound 192 {
+        var p = at
+        repeat part.w bound 32 {
+            *p++ = 0
+        }
+        at += 32
+    }
+}
+
+// Copy it from the buffer to the screen.
+fn show_part() {
+    if part.h == 0 { return }
+    var s = in_buffer()
+    var p = scr(0, part.y) + part.x
+    repeat part.h bound 192 {
+        copy(p, s, u16(part.w))
+        s += 32
+        down p
+    }
+}
+
+fn show_all() {
+    set_part(0, 0, 32, 192)
+    show_part()
+    clear(&picture, sizeof(picture))
+}
+
+fn colour(a: u8*, w: u8, h: u8, c: u8) {
+    repeat h bound 24 {
+        var p = a
+        repeat w bound 32 {
+            *p++ = c
+        }
+        a += 32
+    }
+}
+
+fn clear_screen() {
+    border BLACK
+    clear(&picture, sizeof(picture))      // the last room is still in there
+    clear($4000, 6144)
+    fill(attr(0, 0), 768, YELLOW | BRIGHT)
+}
+
+// Rows of pictures.
+fn draw_rows(r: Row*, n: u8) {
+    repeat n bound 8 {
+        var x = r.x
+        var y = r.y
+        repeat r.n bound 128 {
+            stamp(r.pic, r.flags, x, y)
+            x += u8(r.dx)
+            y += u8(r.dy)
+        }
+        r += sizeof(Row)
+    }
+}
+
+fn print_lines(l: Line*, n: u8) {
+    repeat n bound 8 {
+        print l.text at l.x, l.y font small colour l.colour
+        l += sizeof(Line)
+    }
+}
+
+// ------------------------------------------------------------------ where things are on the screen
+
+fn project(o: Thing*) {
+    o.sx = o.x + o.y - 128 + u8(o.px)
+    o.sy = ((o.y - o.x + 128) >> 1) + o.z - 104 + u8(o.py)
+}
+
+// Work out place and size. 0 if the thing has no picture.
+fn measure(o: Thing*) -> u8 {
+    project(o)
+    var p = pics[o.pic]
+    if p == 0 {
+        return 0
+    }
+    var n = *p & 63
+    if o.sx & 7 != 0 {
+        n += 1
+    }
+    o.bytes = n
+    o.lines = p[1]
+    return 1
+}
+
+// The area that a thing covers now and covered before.
+fn cover_both(o: Thing*) {
+    var a = o.sx >> 3
+    var b = o.ox >> 3
+    var low = a
+    if b < a {
+        low = b
+    }
+    part.x = low
+    a += o.bytes
+    b += o.obytes
+    if a < b {
+        a = b
+    }
+    part.w = a - low
+
+    low = o.sy
+    if o.oy < low {
+        low = o.oy
+    }
+    part.y = low
+    a = o.sy + o.lines
+    b = o.oy + o.olines
+    if a < b {
+        a = b
+    }
+    part.h = a - low
+}
+
+// This thing has changed: draw it again, and everything that touches the same part of the screen.
+fn changed(o: Thing*) {
+    o.flags |= Flags.draw | Flags.wipe
+    measure(o)                            // if it has just disappeared, the size stays as it was
+    cover_both(o)
+    each: for b in things {
+        if b.pic == 0 || b.flags.draw {
+            continue
+        }
+        var gap = (b.sx >> 3) - part.x
+        if gap & 128 != 0 {
+            if 0 - gap >= b.bytes {
+                continue
+            }
+        } else if gap >= part.w {
+            continue
+        }
+        if b.sy < part.y {
+            if part.y - b.sy >= b.lines {
+                continue
+            }
+        } else if b.sy - part.y >= part.h {
+            continue
+        }
+        b.flags.draw = 1
+    }
+}
+
+// ------------------------------------------------------------------ drawing in the right order
+
+// Must b be drawn before a? Two things in the same place turn a treasure among them into sparks.
+fn behind(b: Thing*, a: Thing*) -> u8 {
+    if a.y - a.d >= b.y + b.d {
+        return 0
+    }
+    var apart: u8 = 0
+    if b.y - b.d >= a.y + a.d {
+        apart = 1
+    }
+    if a.x - a.w >= b.x + b.w {           // first this way round: walls have no thickness
+        apart = 1
+    } else if b.x - b.w >= a.x + a.w {
+        return 0
+    }
+    if a.z >= b.z + b.h {
+        apart = 1
+    } else if b.z >= a.z + a.h {
+        return 0
+    }
+    if a == b {
+        return 0
+    }
+    if apart != 0 {
+        return 1
+    }
+    if is_treasure(a) {
+        a.pic = 187
+    } else if is_treasure(b) {
+        b.pic = 187
+    }
+    return 0
+}
+
+inline fn is_treasure(o: Thing*) -> u8 {
+    return o.pic - 96 < 7
+}
+
+fn draw_thing(o: Thing*) {
+    drawn += 1
+    o.flags.draw = 0
+    if o.pic == 1 {                       // it has disappeared
+        o.pic = 0
+        return
+    }
+    if measure(o) == 0 || o.sy >= 192 {
+        return
+    }
+    stamp(o.pic, o.flags, o.sx, o.sy)
+}
+
+inline fn draw_in_order() {
+    drawn = 0
+    turn = 0
+    for i in 0..queued {
+        var first = queue[i]
+        while first.flags.draw bound THINGS {
+            // follow what is behind what, until nothing is or it goes round in a circle
+            var a = first
+            turn += 1
+            deeper: loop {
+                var q: Thing** = &queue
+                repeat queued {
+                    var b = *q++
+                    if b.flags.draw && behind(b, a) != 0 {
+                        a = b
+                        if b.mark == turn {
+                            break deeper
+                        }
+                        b.mark = turn
+                        continue deeper
+                    }
+                }
+                break
+            }
+            draw_thing(a)
+        }
+    }
+}
+
+fn render() {
+    queued = 0
+    for o in things {
+        if o.pic != 0 && o.flags.draw {
+            queue[queued] = o
+            o.mark = 0
+            queued += 1
+            if o.flags.wipe && room_new == 0 {
+                cover_seen(o)
+                wipe_part()
+            }
+        }
+    }
+    draw_in_order()
+    if clock.lo & 7 == 0 {
+        sky_x += 1
+        draw_sky()
+    }
+    if held_new != 0 {
+        held_new = 0
+        draw_held()
+    }
+    for i in 0..queued {
+        var o = queue[i]
+        if o.flags.wipe && room_new == 0 {
+            o.flags.wipe = 0
+            drawn += 1
+            cover_seen(o)
+            show_part()
+        }
+    }
+}
+
+// The part of the area that is on the screen, with y from the top.
+fn cover_seen(o: Thing*) {
+    cover_both(o)
+    var top: u8 = 192 - part.y
+    if part.y >= 192 {
+        top = 0
+    }
+    if part.h > top {
+        part.h = top
+    }
+    part.y = top - part.h
+}
+
+// ------------------------------------------------------------------ the sun, the moon and the panel
+
+table arc: u8[13] = [5, 6, 7, 8, 9, 10, 10, 9, 8, 7, 6, 5, 5]
+
+fn colour_sky() {
+    var c = YELLOW | BRIGHT
+    if sky & 1 != 0 {
+        c += 1
+    }
+    colour(attr(24, 21), 4, 2, c)
+}
+
+fn draw_sky() {
+    if finished_brew != 0 {
+        return
+    }
+    if sky_x == 225 {                     // night falls, or a new day begins
+        sky ^= 1
+        colour_sky()
+        sky_x = 176
+        changing = 1
+        if sky & 1 == 0 {
+            days += 1
+            if days == 40 {
+                leave = OVER
+                return
+            }
+            print_days()
+        }
+    }
+    set_part(23, 161, 6, 31)
+    wipe_part()
+    stamp(sky, 0, sky_x, arc[(sky_x + 16) >> 2 & 15])
+    stamp($5A, 0, 184, 0)
+    stamp($BA, 0, 208, 0)
+    show_part()
+}
+
+fn print_days() {
+    print days at 15, 23 digits 2 font small
+}
+
+fn print_lives() {
+    print lives at 4, 19 digits 2 font small
+}
+
+table held_colours: u8[8] = [$42, $43, $44, $45, $46, $47, $42, $47]
+
+fn draw_held() {
+    var h: Held* = &held[1]
+    for x in 2..11 step 3 {
+        set_part(x, 168, 3, 24)
+        wipe_part()
+        if h.pic != 0 {
+            stamp(h.pic, 0, x << 3, 0)
+        }
+        show_part()
+        colour(attr(0, 21) + x, 3, 3, held_colours[h.pic & 7])
+        h += sizeof(Held)
+    }
+}
+
+table panel_colours: Patch[6] = [
+    [attr(22, 21), 1, 3, 0], [attr(29, 21), 1, 3, 0], [attr(23, 20), 6, 4, $42],   // around the sky
+    [attr(2, 18), 2, 1, $47], [attr(2, 19), 4, 1, $47], [attr(15, 23), 2, 1, $47]  // lives and days
+]
+
+// Everything that does not change while the player is in a room.
+inline fn draw_status() {
+    room_new = 0
+    fill(attr(0, 0), 768, ink_now)
+    draw_rows(&panel, len(panel))
+    draw_held()
+    draw_sky()
+    show_all()
+    for p in panel_colours {
+        colour(p.at, p.w, p.h, p.colour)
+    }
+    colour_sky()
+    print "[\]^" at 14, 22 font small colour (~ink_now + 2) & 7 | BRIGHT
+    print_days()
+    print_lives()
+    for o in things {
+        o.flags.wipe = 0
+    }
+}
+
+// ------------------------------------------------------------------ bumping into each other
+
+inline fn meet_x(o: Thing*, b: Thing*, m: i8) -> u8 {
+    return abs(i8(o.x + u8(m) - b.x)) < o.w + b.w
+}
+
+inline fn meet_y(o: Thing*, b: Thing*, m: i8) -> u8 {
+    return abs(i8(o.y + u8(m) - b.y)) < o.d + b.d
+}
+
+inline fn meet_z(o: Thing*, b: Thing*, m: i8) -> u8 {
+    var gap: i8 = o.z + u8(m) - b.z
+    var reach = b.h
+    if gap < 0 {
+        gap = -gap
+        reach = o.h
+    }
+    return u8(gap) < reach
+}
+
+inline fn solid(b: Thing*) -> u8 {
+    return b.pic != 0 && !b.flags.ghost
+}
+
+fn less(m: i8) -> i8 {
+    if m < 0 {
+        return m + 1
+    }
+    return m - 1
+}
+
+fn hurt(o: Thing*, b: Thing*) {
+    if o.info.deadly {
+        b.info.dead = 1
+    }
+    if b.info.dying {
+        o.info.dead = 1
+    }
+}
+
+fn touches_any(o: Thing*) -> u8 {
+    o.flags.ghost = 1
+    for b in things {
+        if solid(b) && meet_x(o, b, 0) && meet_y(o, b, 0) && meet_z(o, b, 0) {
+            o.flags.ghost = 0
+            return 1
+        }
+    }
+    o.flags.ghost = 0
+    return 0
+}
+
+fn stop_x(o: Thing*, mx: i8, mz: i8) -> i8 {
+    for b in things {
+        if solid(b) && meet_y(o, b, 0) && meet_z(o, b, mz) {
+            while meet_x(o, b, mx) bound 8 {
+                o.hits.x = 1
+                hurt(o, b)
+                if b.flags.moves {
+                    b.dx = o.dx
+                }
+                mx = less(mx)
+                if mx == 0 {
+                    return 0
+                }
+            }
+        }
+    }
+    return mx
+}
+
+fn stop_y(o: Thing*, mx: i8, my: i8, mz: i8) -> i8 {
+    for b in things {
+        if solid(b) && meet_x(o, b, mx) && meet_z(o, b, mz) {
+            while meet_y(o, b, my) bound 8 {
+                o.hits.y = 1
+                hurt(o, b)
+                if b.flags.moves {
+                    b.dy = o.dy
+                }
+                my = less(my)
+                if my == 0 {
+                    return 0
+                }
+            }
+        }
+    }
+    return my
+}
+
+fn stop_z(o: Thing*, mz: i8) -> i8 {
+    for b in things {
+        if solid(b) && meet_x(o, b, 0) && meet_y(o, b, 0) {
+            while meet_z(o, b, mz) bound 8 {
+                o.hits.z = 1
+                hurt(o, b)
+                b.info.touched = 1
+                if o.flags.moves {        // carried along
+                    if o.dx == 0 {
+                        o.dx = b.dx
+                    }
+                    if o.dy == 0 {
+                        o.dy = b.dy
+                    }
+                }
+                mz = less(mz)
+                if mz == 0 {
+                    return 0
+                }
+            }
+        }
+    }
+    return mz
+}
+
+inline fn in_arch(o: Thing*) -> u8 {
+    return o.hits & $F0 != 0 || o.flags.arch
+}
+
+// Shorten dx, dy and dz so that the thing stays in the room and out of others.
+fn fit(o: Thing*) {
+    if o.flags.ghost {
+        return
+    }
+    o.flags.ghost = 1
+    o.hits &= $F8
+    var mz = o.dz
+    while mz != 0 && o.z + u8(mz) < size_z bound 16 {
+        o.hits.z = 1
+        mz = less(mz)
+    }
+    if mz != 0 {
+        mz = stop_z(o, mz)
+    }
+    var mx = o.dx
+    if !in_arch(o) {
+        while mx != 0 && abs(i8(o.x + u8(mx) - 128)) + o.w >= size_x bound 16 {
+            o.hits.x = 1
+            mx = less(mx)
+        }
+    }
+    if mx != 0 {
+        mx = stop_x(o, mx, mz)
+    }
+    var my = o.dy
+    if !in_arch(o) {
+        while my != 0 && abs(i8(o.y + u8(my) - 128)) + o.d >= size_y bound 16 {
+            o.hits.y = 1
+            my = less(my)
+        }
+    }
+    if my != 0 {
+        my = stop_y(o, mx, my, mz)
+    }
+    o.dx = mx
+    o.dy = my
+    o.dz = mz
+    o.flags.ghost = 0
+}
+
+fn go(o: Thing*) {
+    o.x += u8(o.dx)
+    o.y += u8(o.dy)
+    o.z += u8(o.dz)
+}
+
+fn fall(o: Thing*) {
+    o.dz -= 1
+    fit(o)
+    go(o)
+}
+
+fn stop(o: Thing*) {
+    o.dx = 0
+    o.dy = 0
+}
+
+inline fn still(o: Thing*) -> u8 {
+    return u8(o.dx) | u8(o.dy) | u8(o.dz) == 0
+}
+
+// ------------------------------------------------------------------ where the corner of the picture is
+
+fn offset(o: Thing*, px: i8, py: i8) {
+    o.px = px
+    o.py = py
+}
+
+fn at_block(o: Thing*) {
+    offset(o, -16, -8)
+}
+
+fn at_small(o: Thing*) {
+    offset(o, -12, -4)
+}
+
+fn at_body(o: Thing*) {
+    offset(o, -12, -6)
+}
+
+fn at_wolf(o: Thing*) {
+    offset(o, -12, -7)
+}
+
+fn at_ball(o: Thing*) {
+    offset(o, -8, -4)
+}
+
+fn at_life(o: Thing*) {
+    offset(o, -8, -2)
+}
+
+fn at_wide(o: Thing*) {
+    offset(o, -16, -12)
+}
+
+fn at_wall(o: Thing*) {
+    offset(o, -20, -1)
+}
+
+fn at_tree(o: Thing*) {
+    offset(o, -12, -2)
+}
+
+fn at_steam(o: Thing*) {
+    offset(o, -24, 12)
+}
+
+// ------------------------------------------------------------------ what things do
+
+fn nothing(o: Thing*) {
+    var _ = o
+}
+
+fn sharp(o: Thing*) {
+    o.info |= Info.dying | Info.deadly
+}
+
+fn changed_sharp(o: Thing*) {
+    sharp(o)
+    changed(o)
+}
+
+// The other one of two pictures, for things that kill.
+fn next_sharp(o: Thing*) {
+    o.pic ^= 1
+    changed_sharp(o)
+}
+
+fn changed_hum(o: Thing*) {
+    hum_all(o)
+    changed(o)
+}
+
+fn vanish(o: Thing*) {
+    o.pic = 1
+    changed_hum(o)
+}
+
+// 0 west, 1 east, 2 north, 3 south
+fn facing(o: Thing*) -> u8 {
+    var way: u8 = (o.pic >> 3) & 1
+    if o.flags.mirror {
+        way += 2
+    }
+    return way
+}
+
+// 1 if a is left of b, -1 if it is right of it, 0 if they are equal
+fn towards(a: u8, b: u8) -> i8 {
+    if a < b { return 1 }
+    if a == b { return 0 }
+    return -1
+}
+
+// The half of an arch that is nearer to the viewer guides the player and treasures into its middle.
+fn arch_front(o: Thing*) {
+    var x = o.x
+    var y = o.y
+    var near_x: u8 = 15
+    var near_y: u8 = 6
+    offset(o, -7, -3)
+    if o.flags.mirror {
+        o.px = -17
+        o.py = -2
+        x -= 13
+        near_x = 6
+        near_y = 15
+    } else {
+        y += 13
+        if o.pic == 4 {
+            o.px = 1
+        }
+    }
+    var b: Thing* = &things
+    repeat 4 {
+        if b.pic != 0 && b.flags.walks && distance(o.z, b.z) < 4 {
+            var gx = distance(x, b.x)
+            var gy = distance(y, b.y)
+            if gx < 15 && gy < 15 {
+                if gx < near_x && gy < near_y {
+                    b.flags.arch = 1
+                }
+                if o.flags.mirror {
+                    if x != b.x {
+                        b.ax = towards(b.x, x)
+                    }
+                } else if y != b.y {
+                    b.ay = towards(b.y, y)
+                }
+            }
+        }
+        b += sizeof(Thing)
+    }
+}
+
+fn arch_back(o: Thing*) {
+    offset(o, -9, -3)
+    if o.flags.mirror {
+        o.px = -7
+        o.py = -2
+    }
+}
+
+// ---- the portcullis
+
+fn gate(o: Thing*) {
+    at_body(o)
+    if gate_moves != 0 {
+        return
+    }
+    if size_z == o.z || size_z + 31 >= o.z {
+        if chance & 31 != 0 {
+            return
+        }
+        o.dz = 1
+    } else {
+        if gate_count >= 4 {
+            if chance & 31 != 0 {
+                return
+            }
+            gate_count = 128
+        }
+        gate_count += 1
+        o.dz = -1
+    }
+    o.pic |= 1
+    gate_moves = 1
+    changed(o)
+}
+
+fn gate_moving(o: Thing*) {
+    at_body(o)
+    o.info.deadly = 1
+    if things[0].hits & $F0 != 0 {
+        return
+    }
+    if o.dz < 0 {
+        o.dz -= 1
+        fall(o)
+        if o.hits.z {
+            rattle()
+            gate_moves = 0
+            o.pic &= ~1
+        }
+    } else {
+        o.dz = 2
+        hum_all(o)
+        fall(o)
+        if size_z + 31 < o.z {
+            gate_moves = 0
+            o.pic &= ~1
+        }
+    }
+    changed(o)
+}
+
+// ---- blocks
+
+fn slide(o: Thing*) {
+    fall(o)
+    if still(o) {
+        return
+    }
+    stop(o)
+    changed_hum(o)
+}
+
+fn table_moves(o: Thing*) {
+    at_block(o)
+    slide(o)
+}
+
+fn chest_moves(o: Thing*) {
+    at_block(o)
+    fall(o)
+    if still(o) {
+        return
+    }
+    changed_hum(o)
+}
+
+fn falling_block(o: Thing*) {
+    at_block(o)
+    if o.info.touched {
+        o.info.touched = 0
+        o.dz = 0
+        fall(o)
+        if !o.hits.z {
+            hum_z(o)
+        }
+        changed(o)
+    }
+}
+
+var odd: u8                               // is this one of the things with an odd number?
+
+// How a block that goes to and fro moves in this frame.
+fn to_and_fro(at: u8) -> i8 {
+    var goal = clock.lo
+    if odd != 0 {
+        goal += 16
+    }
+    if goal & 16 != 0 {
+        goal = ~goal
+    }
+    return towards((at + 8) & 15, goal & 15)
+}
+
+fn block_x(o: Thing*) {
+    hum_x(o)
+    at_block(o)
+    var m = to_and_fro(o.x)
+    if m != 0 {
+        o.dx = m
+        o.dz = 1
+        fall(o)
+    }
+    changed(o)
+}
+
+fn block_y(o: Thing*) {
+    hum_y(o)
+    at_block(o)
+    var m = to_and_fro(o.y)
+    if m != 0 {
+        o.dy = m
+        o.dz = 1
+        fall(o)
+    }
+    changed(o)
+}
+
+fn crumbling_block(o: Thing*) {
+    at_block(o)
+    if o.info.touched {
+        o.pic = 184
+        sparks(o)
+    }
+}
+
+// ---- dangerous things
+
+fn spikes(o: Thing*) {
+    sharp(o)
+    at_block(o)
+}
+
+fn gargoyle(o: Thing*) {
+    sharp(o)
+    at_wolf(o)
+}
+
+fn flame_block(o: Thing*) {
+    at_block(o)
+    stop(o)
+    buzz(flicker[clock.lo & 7], 4)
+    fall(o)
+    changed(o)
+}
+
+fn spiked_ball(o: Thing*) {
+    spikes(o)
+    if spikes_rest != 0 {
+        return
+    }
+    if o.info.up {                        // it is falling
+        fall(o)
+        if o.hits.z {
+            o.info.up = 0
+            spike_falls = 0
+        } else {
+            hum_z(o)
+        }
+        changed(o)
+    } else if spike_falls == 0 && chance < 16 {
+        o.info.up = 1
+        spike_falls = 1
+    }
+}
+
+fn fire(o: Thing*) {
+    at_ball(o)
+    if burn & 1 != 0 {
+        o.flags ^= chance & Flags.mirror
+        next_sharp(o)
+    }
+}
+
+fn two(yes: u8) -> i8 {
+    if yes != 0 { return 2 }
+    return -2
+}
+
+fn fire_x(o: Thing*) {
+    at_ball(o)
+    o.dz = 1
+    o.dx = two(o.info & Info.east)
+    hum_x(o)
+    fall(o)
+    if o.hits.x {
+        o.info.east ^= 1
+        bump()
+    }
+    next_sharp(o)
+}
+
+fn fire_y(o: Thing*) {
+    at_ball(o)
+    o.dz = 1
+    o.dy = two(o.info & Info.north)
+    hum_y(o)
+    fall(o)
+    if o.hits.y {
+        o.info.north ^= 1
+        bump()
+    }
+    next_sharp(o)
+}
+
+fn ball(o: Thing*) {
+    at_ball(o)
+    if ball_top == 0 {
+        ball_top = o.z + 32
+    }
+    o.pic ^= 1
+    hum_z(o)
+    if o.info.up {
+        o.dz = 3
+        fall(o)
+        if ball_top < o.z {
+            o.info.up = 0
+        }
+    } else {
+        fall(o)
+        if o.hits.z {
+            o.info.up = 1
+            bump()
+        }
+    }
+    changed_sharp(o)
+}
+
+// Away from a man at p, or towards a wolf.
+fn run(p: u8, at: u8) -> i8 {
+    var m: i8 = -2
+    if p < at {
+        m = 2
+    }
+    if things[0].pic - 16 >= 32 {
+        m = -m
+    }
+    return m
+}
+
+// This ball runs away from a man and after a wolf.
+fn hunting_ball(o: Thing*) {
+    at_ball(o)
+    var dx = o.dx
+    var dy = o.dy
+    var before = o.dz
+    fall(o)
+    o.dx = dx
+    o.dy = dy
+    var p: Thing* = &things
+    if o.hits.z {
+        o.dz = 4
+        if p.room & 1 != 0 {
+            o.dz = i8((chance & 3) + 4)
+        }
+        if before < 0 {
+            bump()
+        }
+        o.dx = 0
+        o.dy = 0
+        if refresh() & 1 != 0 {
+            o.dy = run(p.y, o.y)
+        } else {
+            o.dx = run(p.x, o.x)
+        }
+    }
+    next_sharp(o)
+}
+
+table ghost_steps: i8[4] = [-3, 3, -4, 4]
+
+fn ghost(o: Thing*) {
+    at_body(o)
+    fall(o)
+    if u8(o.dx) | u8(o.dy) == 0 || o.hits & 3 != 0 {
+        o.dx = ghost_steps[chance & 3]
+        o.dy = ghost_steps[clock.lo & 3]
+        var other: u8 = 0
+        o.flags.mirror = 0
+        if abs(o.dy) >= abs(o.dx) {
+            other = o.dy >= 0
+        } else {
+            o.flags.mirror = 1
+            other = o.dx < 0
+        }
+        o.pic &= ~2
+        if other != 0 {
+            o.pic |= 2
+        }
+        hum_all(o)
+    }
+    next_sharp(o)
+}
+
+// ---- guards and the wizard: the body is one thing, the legs are the next one
+
+// Pick the picture for the direction; bit is the difference between the two pictures.
+fn face(o: Thing*, bit: u8) {
+    if u8(o.dx) | u8(o.dy) == 0 {
+        return
+    }
+    var on: u8 = 0
+    if u8(o.dx) < u8(o.dy) {
+        o.flags.mirror = 1
+        on = o.dy < 0
+    } else {
+        o.flags.mirror = 0
+        on = o.dx >= 0
+    }
+    o.pic &= ~bit
+    if on != 0 {
+        o.pic |= bit
+    }
+}
+
+fn step_legs(o: Thing*) {
+    var n: u8 = (o.pic + 1) & 7
+    if n == 6 {
+        n = 0
+    }
+    o.pic = o.pic & $F8 | n
+}
+
+fn guard_legs(o: Thing*) {
+    at_body(o)
+    if u8(o.dx) | u8(o.dy) == 0 {
+        return
+    }
+    if o.pic & 1 == 0 {
+        step(o, 128, ~clock.lo)
+    }
+    face(o, 8)
+    step_legs(o)
+    changed(o)
+}
+
+fn guard_x(o: Thing*) {
+    offset(o, -12, 7)
+    var legs = o + sizeof(Thing)
+    o.dx = two(o.info & Info.east)
+    legs.dx = o.dx
+    face(o, 1)
+    fall(o)
+    if o.hits.x {
+        o.info.east ^= 1
+    }
+    legs.x = o.x
+    changed_sharp(o)
+}
+
+table round_x: i8[4] = [-2, 0, 2, 0]
+table round_y: i8[4] = [0, 2, 0, -2]
+
+fn guard_round(o: Thing*) {
+    offset(o, -12, 3)
+    var legs = o + sizeof(Thing)
+    fall(o)
+    var way = o.info & 3
+    var blocked = o.hits & Hits.x
+    if way & 1 != 0 {
+        blocked = o.hits & Hits.y
+    }
+    if blocked != 0 {
+        way = (way + 1) & 3
+        o.info = o.info & ~3 | way
+    }
+    o.dx = round_x[way]
+    legs.dx = o.dx
+    o.dy = round_y[way]
+    legs.dy = o.dy
+    legs.x = o.x
+    legs.y = o.y
+    face(o, 1)
+    changed_sharp(o)
+}
+
+// ---- sparks
+
+fn start_sparks(o: Thing*) {
+    o.pic = 112
+    o.flags.ghost = 1
+    sparkle(o)
+    changed(o)
+}
+
+fn sparks(o: Thing*) {
+    at_small(o)
+    o.pic += 1
+    sparkle(o)
+    changed(o)
+}
+
+fn last_spark(o: Thing*) {
+    at_small(o)
+    vanish(o)
+}
+
+fn treasure_spark(o: Thing*) {
+    o.from.pic = 0
+    last_spark(o)
+}
+
+fn arriving(o: Thing*) {
+    at_small(o)
+    if clock.lo & 1 != 0 {
+        o.pic += 1
+        appear(o)
+        changed(o)
+    }
+}
+
+// ---- treasures
+
+inline fn close_to(o: Thing*, b: Thing*) -> u8 {
+    return meet_x(o, b, 0) && meet_y(o, b, 0) && meet_z(o, b, -4)
+}
+
+fn is_close(o: Thing*, b: Thing*) -> u8 {
+    return close_to(o, b)
+}
+
+fn treasure(o: Thing*) {
+    at_small(o)
+    fall(o)
+    if !o.info.east && still(o) {         // that bit says that it was dropped just now
+        return
+    }
+    o.info.east = 0
+    stop(o)
+    changed_hum(o)
+}
+
+fn extra_life(o: Thing*) {
+    at_life(o)
+    var p: Thing* = &things
+    p.w += 1
+    p.d += 1
+    if is_close(p, o) != 0 {
+        o.pic |= 8
+        at_small(o)
+        o.from.pic = 0
+        lives += 1
+        spikes_rest = 0
+        beep()
+        print_lives()
+    }
+    p.w -= 1
+    p.d -= 1
+    slide(o)
+}
+
+fn wanted_now() -> u8 {
+    return wanted[brewed]
+}
+
+fn into_cauldron(o: Thing*) {
+    at_small(o)
+    o.dx = towards(o.x, 128)
+    o.dy = towards(o.y, 128)
+    if o.x == 128 && o.y == 128 {
+        if o.z <= 128 {
+            o.z = 128
+            if o.pic & 7 == wanted_now() {
+                brewed += 1
+                flash_colours(o)
+                if brewed == NEEDED {
+                    finish_brew()
+                }
+            }
+            falling_in = 0
+            o.from.pic = 0
+            vanish(o)
+            return
+        }
+        o.flags.ghost = 1
+    } else {
+        o.dz = 2
+        if o.z >= 152 {
+            o.dz = 1
+        }
+    }
+    fall(o)
+    changed_hum(o)
+}
+
+fn flash_colours(o: Thing*) {
+    repeat 16 {
+        var a: u8* = attr(0, 0)
+        repeat 768 {
+            *a = *a & $F8 | (*a + 1) & 7
+            a += 1
+        }
+        sparkle(o)
+        repeat 8192 { }
+    }
+}
+
+fn finish_brew() {
+    finished_brew = 1
+    var o: Thing* = &things[3]
+    repeat 11 {
+        changed(o)
+        o.pic = 1
+        o += sizeof(Thing)
+    }
+    repeat THINGS - 14 {
+        if o.pic == 7 {
+            o.pic = 131
+        }
+        o += sizeof(Thing)
+    }
+}
+
+// ---- the cauldron
+
+fn next_of_four(o: Thing*) {
+    o.pic = o.pic & $FC | (o.pic + 1) & 3
+}
+
+table first_bubble: u8[8] = [160, 128, 128, 128, 5, 5, 12, Flags.draw]
+
+fn add_bubbles() {
+    var o: Thing* = &things[3]
+    if things[0].room != CAULDRON_ROOM || o.pic != 0 || finished_brew != 0 {
+        return
+    }
+    clear(o, sizeof(Thing))
+    copy(o, &first_bubble, 8)
+    o.info = Info.dying | Info.deadly
+    at_small(o)
+}
+
+fn bubbles(o: Thing*) {
+    at_small(o)
+    if things[2].pic != 0 {
+        vanish(o)
+        return
+    }
+    o.flags.ghost = 1
+    fall(o)
+    next_of_four(o)
+    o.dz = 2
+    if o.z >= 160 {
+        o.dz = 1
+        if things[0].pic - 48 < 16 {      // for a wolf it turns into something that chases him
+            o.pic |= 4
+            o.flags.ghost = 0
+        } else if o.pic & 3 == 0 {        // for a man it shows what is needed next
+            o.pic = wanted_now() | 168
+        }
+    }
+    changed(o)
+}
+
+fn wish(o: Thing*) {
+    at_small(o)
+    o.pic = 160
+    changed(o)
+}
+
+fn chase(o: Thing*, speed: i8) {
+    var p: Thing* = &things
+    o.dx = -speed
+    if i8(o.x - p.x) < 0 {
+        o.dx = speed
+    }
+    o.dy = -speed
+    if i8(o.y - p.y) < 0 {
+        o.dy = speed
+    }
+}
+
+fn spell(o: Thing*) {
+    at_small(o)
+    var speed: i8 = 4
+    if o.room != CAULDRON_ROOM && things[0].flags.arch {
+        speed = 1
+    }
+    chase(o, speed)
+    fall(o)
+    next_of_four(o)
+    if o.room == CAULDRON_ROOM && things[0].pic - 16 >= 64 {
+        o.pic = 1
+    }
+    changed_hum(o)
+}
+
+// When the potion is ready, the blocks of the room rise, whirl and go for the player.
+fn whirl(o: Thing*) {
+    at_small(o)
+    if o.z < 164 {
+        o.dz = 3
+        o.dx = -4
+        if o.y >= 128 {
+            o.dx = 4
+        }
+        o.dy = 4
+        if o.x >= 128 {
+            o.dy = -4
+        }
+        var n = chance & 3
+        if n == 0 {
+            n = 1
+        }
+        o.pic = 130 + n
+    } else {
+        var p: Thing* = &things
+        if abs(i8(p.x - o.x)) < 6 && abs(i8(p.y - o.y)) < 6 {
+            leave = OVER
+            return
+        }
+        o.info.deadly = 1
+        o.flags.ghost = 1
+        o.dz = 1
+        chase(o, 4)
+    }
+    rising = o.z
+    fall(o)
+    changed(o)
+}
+
+// ------------------------------------------------------------------ the player
+
+// Which keys do what, for each device.
+table wires: Wire*[4] = [
+    [[$FE, $0A, Keys.left], [$FE, $14, Keys.right], [$7F, $14, Keys.left], [$7F, $0A, Keys.right],   // the bottom row
+     [$BD, 31, Keys.forward], [$DB, 31, Keys.jump], [$E7, 31, Keys.grab], [0, 0, 0]],                // and the others
+    [[0, 0, 0]],
+    [[$F7, 16, Keys.left], [$EF, 4, Keys.right], [$EF, 16, Keys.grab], [$EF, 8, Keys.forward],
+     [$EF, 1, Keys.jump], [0, 0, 0]],
+    [[$EF, 1, Keys.jump], [$EF, 2, Keys.forward], [$EF, 4, Keys.grab], [$EF, 8, Keys.right], [$EF, 16, Keys.left],
+     [$F7, 1, Keys.left], [$F7, 2, Keys.right], [$F7, 4, Keys.grab], [$F7, 8, Keys.forward], [$F7, 16, Keys.jump],
+     [0, 0, 0]]
+]
+
+fn read_input() {
+    var k: Keys = 0
+    if finished_brew | falling_in == 0 {
+        var w = wires[(method >> 1) & 3]
+        while w.port != 0 bound 10 {
+            if ~in(word(w.port, $FE)) & w.mask != 0 {
+                k |= w.does
+            }
+            w += sizeof(Wire)
+        }
+        if method & 6 == 2 {              // Kempston
+            var a = in(31)
+            if a & 1 != 0 { k.right = 1 }
+            if a & 2 != 0 { k.left = 1 }
+            if a & 4 != 0 { k.grab = 1 }
+            if a & 8 != 0 { k.forward = 1 }
+            if a & 16 != 0 { k.jump = 1 }
+        }
+    }
+    if ~in($7EFE) & $1E != 0 || ~in($99FE) & 31 != 0 {
+        k.drop = 1
+    }
+    input = k
+}
+
+fn wants_to_grab() -> u8 {
+    if method > 8 {
+        return input & Keys.drop
+    }
+    return input & Keys.grab
+}
+
+// Is the player inside the walls, and not in an arch?
+fn inside(o: Thing*) -> u8 {
+    return abs(i8(o.x - 128)) < size_x - o.w && abs(i8(o.y - 128)) < size_y - o.d
+}
+
+fn shift_held() {
+    unroll 3 as i {
+        copy(&held[3 - i], &held[2 - i], sizeof(Held))
+    }
+    held[0].pic = 0
+}
+
+// Put what is held longest where t is.
+fn place(o: Thing*, t: Thing*) {
+    t.pic = held[3].pic
+    t.w = 5
+    t.d = 5
+    t.h = 12
+    t.flags = held[3].flags
+    t.room = o.room
+    t.from = held[3].from
+    t.info.east = 1
+}
+
+fn grab_or_drop(o: Thing*) {
+    if pressed != 0 {
+        if wants_to_grab() == 0 {
+            pressed = 0
+        }
+        return
+    }
+    if wants_to_grab() == 0 || inside(o) == 0 || o.hits.jumping || !o.hits.z {
+        return
+    }
+    o.z += 12
+    var no_room = touches_any(o)
+    o.z -= 12
+    beep()
+    pressed = 1
+    held_new = 1
+    o.w += 4
+    o.d += 4
+    o.h += 4
+    try_grab(o, no_room)
+    input = 0                             // no jump in the same frame
+    o.w -= 4
+    o.d -= 4
+    o.h -= 4
+}
+
+fn try_grab(o: Thing*, no_room: u8) {
+    var t: Thing* = &things[2]
+    repeat 2 {
+        if is_treasure(t) && is_close(o, t) != 0 {
+            spikes_rest = 0
+            held[0].pic = t.pic
+            held[0].flags = t.flags
+            held[0].from = t.from
+            t.from.pic = 0
+            changed(t)
+            t.pic = 1
+            if held[3].pic != 0 {         // the hands are full: swap
+                place(o, t)
+            }
+            shift_held()
+            return
+        }
+        t += sizeof(Thing)
+    }
+    t = &things[2]
+    if t.pic != 0 {                       // is there room for another one?
+        t += sizeof(Thing)
+        if o.room == CAULDRON_ROOM || t.pic != 0 {
+            return
+        }
+    }
+    if held[3].pic != 0 {
+        if no_room != 0 {
+            return
+        }
+        copy(&t.x, &o.x, 3)
+        o.z += 12
+        things[1].z += 12
+        project(t)
+        place(o, t)
+        if o.room == CAULDRON_ROOM && t.z >= 152 {
+            t.pic |= 8
+            falling_in = 1
+        }
+    }
+    shift_held()
+}
+
+fn turn_to(o: Thing*, right: u8) {
+    var mirrored: u8 = o.flags & Flags.mirror != 0
+    if mirrored == right {
+        o.pic ^= 8
+    }
+    o.flags.mirror ^= 1
+    things[1].pic = o.pic + 16
+}
+
+fn steer(o: Thing*) {
+    var k: Keys = input
+    if method > 8 {   // the stick says where to go
+        if o.hits & $F0 != 0 || !o.hits.z {
+            return
+        }
+        var way = facing(o)
+        var want: u8
+        if k.left || !k.forward {
+            if k.right { want = 1 }
+            else if k.grab { want = 3 }
+            else if k.left { want = 0 }
+            else {
+                input &= ~Keys.forward
+                return
+            }
+        } else {
+            want = 2
+        }
+        if way == want {
+            input |= Keys.forward
+            return
+        }
+        if want == 1 || want == 2 {
+            way = ~way
+        }
+        turn_to(o, way & 1)
+        return
+    }
+    if o.info & 7 != 0 {
+        o.info -= 1
+        return
+    }
+    if input & 3 == 0 || o.hits & $F0 != 0 || o.hits.jumping {
+        return
+    }
+    if !k.forward {
+        step(o, $60, clock.lo)
+    }
+    o.info |= 2
+    var right: u8 = k.right
+    turn_to(o, right)
+}
+
+fn jump(o: Thing*) {
+    if input & Keys.jump == 0 || o.hits & $F0 != 0 || o.hits.jumping || o.dz < -1 {
+        return
+    }
+    o.hits.jumping = 1
+    o.dz = 8
+    leap()
+}
+
+fn walk_legs(o: Thing*) {
+    if o.hits & ($F0 | Hits.jumping) != 0 || input & Keys.forward != 0 {
+        if o.pic & 1 == 0 {
+            step(o, $60, clock.lo)
+        }
+    } else {
+        var n = o.pic & 7
+        if n == 2 || n == 4 {             // he stands well
+            return
+        }
+    }
+    step_legs(o)
+}
+
+table walk_x: i8[4] = [-3, 3, 0, 0]
+table walk_y: i8[4] = [0, 0, 3, -3]
+table exit_room: u8[4] = [-1, 1, 16, -16]
+
+// If he walks through an arch, note where he goes.
+fn go_through(o: Thing*) {
+    if o.hits & $F0 != 0 || !o.flags.arch {
+        return
+    }
+    o.flags.arch = 0
+    var way = facing(o)
+    var at: u8
+    var half: u8
+    var size: u8
+    if way < 2 {
+        at = o.x + u8(o.dx)
+        half = o.w
+        size = size_x
+    } else {
+        at = o.y + u8(o.dy)
+        half = o.d
+        size = size_y
+    }
+    if way == 0 || way == 3 {
+        if at + half >= 128 - size { return }
+    } else if at - half < 128 + size {
+        return
+    }
+    var r = o.room
+    if way < 2 {
+        o.x = 0 - way                     // 0 or 255
+        o.room = r & $F0 | (r + exit_room[way]) & 15
+    } else {
+        o.y = way - 3
+        o.room = r + exit_room[way]
+    }
+    o.hits |= $30
+    if o.pic - 16 >= 64 {
+        return
+    }
+    copy(&start, &things, 2 * sizeof(Thing))
+    start[0].count = o.pic
+    start[1].count = things[1].pic
+    start[0].pic = 120
+    start[1].pic = 120
+    leave = ROOM
+}
+
+fn move(o: Thing*) {
+    if falling_in != 0 {
+        o.dz = 2
+    }
+    if o.hits & ($F0 | Hits.jumping) != 0 || input & Keys.forward != 0 {
+        var way = facing(o)
+        o.dx += o.ax + walk_x[way]
+        o.dy += o.ay + walk_y[way]
+        o.ax = 0
+        o.ay = 0
+    }
+    if o.dz < 0 || input & Keys.jump == 0 {
+        o.dz -= 1
+    }
+    o.dz -= 1
+    var before = o.dz
+    if before < -2 {
+        hum_z(o)
+    }
+    fit(o)
+    go_through(o)
+    if leave != STAY {
+        return
+    }
+    go(o)
+    if o.hits.z && before < 0 {
+        o.hits.jumping = 0
+    }
+    stop(o)
+}
+
+fn new_shape(o: Thing*) {
+    var p: u8 = (refresh() + chance) & 3 | 92
+    if p == o.pic {
+        p ^= 1
+    }
+    o.pic = p
+    o.flags.mirror ^= 1
+    changed(o)
+}
+
+fn player(o: Thing*) {
+    var top: Thing* = &things[1]
+    if o.info.dead && finished_brew == 0 {
+        top.info.dead = 1
+        start_sparks(o)
+        return
+    }
+    if changing != 0 && o.hits & ($F0 | Hits.jumping) == 0 {
+        changing = o.pic
+        o.count = 8
+        top.pic = 1
+        changed(top)
+        at_tree(o)
+        new_shape(o)
+        return
+    }
+    read_input()
+    grab_or_drop(o)
+    steer(o)
+    jump(o)
+    walk_legs(o)
+    if inside(o) == 0 && o.dz >= 0 {
+        o.dz = 0
+    }
+    move(o)
+    if leave != STAY {
+        return
+    }
+    if o.hits >= $10 {
+        o.hits -= $10
+    }
+    changed(o)
+}
+
+fn man(o: Thing*) {
+    at_body(o)
+    player(o)
+}
+
+fn wolf(o: Thing*) {
+    at_wolf(o)
+    player(o)
+}
+
+fn turning(o: Thing*) {
+    at_tree(o)
+    if o.info.dead && finished_brew == 0 {
+        start_sparks(o)
+        return
+    }
+    if clock.lo & 3 != 0 {
+        return
+    }
+    change_noise(o)
+    o.count -= 1
+    if o.count != 0 {
+        new_shape(o)
+        return
+    }
+    o.pic = changing ^ 32
+    things[1].pic = o.pic + 16
+    changing = 0
+    at_body(o)
+    if o.pic & 32 != 0 {
+        o.py -= 1
+    }
+    changed(o)
+}
+
+// The upper half follows the legs, and now and then looks around.
+fn upper(o: Thing*) {
+    if finished_brew == 0 && o.info.dead {
+        start_sparks(o)
+        return
+    }
+    var legs: Thing* = &things
+    copy(&o.x, &legs.x, 7)
+    o.h = 0
+    o.flags.ghost = 1
+    if o.info & 15 != 0 {
+        o.info -= 1
+    } else {
+        o.pic = legs.pic + 16
+        if chance < 2 || chance >= 254 {
+            o.info = 8
+            o.pic = o.pic & $F8 | 6
+            if chance >= 254 {
+                o.pic += 1
+            }
+        }
+    }
+    o.z = legs.z + 12
+    changed(o)
+}
+
+fn upper_man(o: Thing*) {
+    offset(o, -12, -8)
+    upper(o)
+}
+
+fn upper_wolf(o: Thing*) {
+    offset(o, -12, -12)
+    upper(o)
+}
+
+// ------------------------------------------------------------------ who does what
+
+table life: fn(Thing*)[188] = [
+    nothing, nothing, arch_front, arch_back, arch_front, arch_back, at_block, at_block,              // 0
+    gate, gate_moving, at_wall, at_tree, at_ball, at_ball, at_ball, at_ball,                         // 8
+    man, man, man, man, man, man, gargoyle, spikes,                                                  // 16
+    man, man, man, man, man, man, guard_round, guard_round,                                          // 24
+    upper_man, upper_man, upper_man, upper_man, upper_man, upper_man, upper_man, upper_man,          // 32
+    upper_man, upper_man, upper_man, upper_man, upper_man, upper_man, upper_man, upper_man,          // 40
+    wolf, wolf, wolf, wolf, wolf, wolf, block_x, block_y,                                            // 48
+    wolf, wolf, wolf, wolf, wolf, wolf, flame_block, spiked_ball,                                    // 56
+    upper_wolf, upper_wolf, upper_wolf, upper_wolf, upper_wolf, upper_wolf, upper_wolf, upper_wolf,  // 64
+    upper_wolf, upper_wolf, upper_wolf, upper_wolf, upper_wolf, upper_wolf, upper_wolf, upper_wolf,  // 72
+    ghost, ghost, ghost, ghost, table_moves, chest_moves, fire_x, fire_x,                            // 80
+    at_wide, at_wide, at_wide, falling_block, turning, turning, turning, turning,                    // 88
+    treasure, treasure, treasure, treasure, treasure, treasure, treasure, extra_life,                // 96
+    into_cauldron, into_cauldron, into_cauldron, into_cauldron,                                      // 104
+    into_cauldron, into_cauldron, into_cauldron, vanish,                                             // 108
+    sparks, sparks, sparks, sparks, sparks, sparks, sparks, last_spark,                              // 112
+    arriving, arriving, arriving, arriving, arriving, arriving, arriving, nothing,                   // 120
+    at_life, at_life, at_life, whirl, whirl, whirl, nothing, nothing,                                // 128
+    nothing, nothing, nothing, nothing, nothing, at_wide, at_steam, crumbling_block,                 // 136
+    guard_legs, guard_legs, guard_legs, guard_legs, guard_legs, guard_legs, guard_x, guard_x,        // 144
+    guard_legs, guard_legs, guard_legs, guard_legs, guard_legs, guard_legs, guard_round, guard_round,   // 152
+    bubbles, bubbles, bubbles, bubbles, spell, spell, spell, spell,                                  // 160
+    wish, wish, wish, wish, wish, wish, wish, wish,                                                  // 168
+    fire, fire, ball, ball, fire_y, fire_y, hunting_ball, hunting_ball,                              // 176
+    sparks, treasure_spark, nothing, treasure_spark                                                  // 184
+]
+
+fn live() {
+    burn = clock.lo
+    odd = 0
+    for o in things {
+        burn += 1
+        if o.pic != 0 {
+            copy(&o.obytes, &o.bytes, 4)
+            if o.pic == 127 {             // he has arrived: back to his own picture
+                o.info.dead = 0
+                o.pic = o.count
+            }
+            life[o.pic](o)
+            if leave != STAY {
+                return
+            }
+        }
+        odd ^= 1
+        chance += refresh()
+    }
+}
+
+// ------------------------------------------------------------------ rooms
+
+inline fn save_treasures() {
+    var o: Thing* = &things[2]
+    repeat 2 {
+        if o.pic != 0 {
+            o.from.pic = o.pic
+            copy(&o.from.x, &o.x, 3)
+            o.from.room = o.room
+        }
+        o += sizeof(Thing)
+    }
+}
+
+inline fn find_treasures(room: u8) {
+    var o: Thing* = &things[2]
+    clear(o, 2 * sizeof(Thing))
+    for t in treasures {
+        if t.pic != 0 && t.room == room {
+            o.pic = t.pic
+            copy(&o.x, &t.x, 3)
+            o.w = 5
+            o.d = 5
+            o.h = 12
+            o.flags = Flags.draw | Flags.moves
+            o.room = room
+            o.from = t
+            o += sizeof(Thing)
+        }
+    }
+}
+
+// The parts of one block: picture, half width, half depth, height, flags, and what to add to its place.
+fn put_block(o: Thing*, part: u8*, at: u8) -> Thing* {
+    while *part != 0 bound 4 {
+        o.pic = *part++
+        copy(&o.w, part, 4)
+        part += 4
+        var off = *part++
+        o.x = ((at << 1 & 14 | off & 1) << 3) + 72
+        o.y = ((at >> 2 & 14 | off >> 1 & 1) << 3) + 72
+        o.z = (at >> 6) * 12 + (off & $FC) + size_z
+        o += sizeof(Thing)
+    }
+    return o
+}
+
+// Read the description of a room: size, walls and arches, then groups of blocks.
+inline fn read_room(room: u8) {
+    var s: u8* = &rooms
+    while *s != room bound 128 {
+        s += 1
+        s += *s
+    }
+    s += 1
+    var left: u8 = *s++ - 2
+    var v = *s++
+    ink_now = v & 7 | BRIGHT
+    var size: u8* = &room_sizes[(v >> 3) * 3]
+    size_x = *size++
+    size_y = *size++
+    size_z = *size
+    var o: Thing* = &things[FIRST]
+    clear(o, (THINGS - FIRST) * sizeof(Thing))
+    while left != 0 bound 40 {
+        left -= 1
+        v = *s++
+        if v == 255 {
+            break
+        }
+        var part = backgrounds[v]
+        while *part != 0 bound 40 {
+            copy(o, part, 8)
+            part += 8
+            o += sizeof(Thing)
+        }
+    }
+    while left != 0 bound 40 {
+        left -= 1
+        v = *s++
+        repeat (v & 7) + 1 bound 8 {
+            left -= 1
+            o = put_block(o, blocks[v >> 3], *s++)
+        }
+    }
+}
+
+// The height of the arch he comes through; sum is x + y of its first half.
+fn arch_height(o: Thing*, sum: u8) {
+    var b: Thing* = &things[FIRST]
+    repeat 4 {
+        if b.pic >= 6 {
+            return
+        }
+        if b.x + b.y == sum {
+            o.z = b.z
+            things[1].z = b.z + 12
+            return
+        }
+        b += 2 * sizeof(Thing)
+    }
+}
+
+fn come_in(o: Thing*) {
+    if o.x == 0 {
+        arch_height(o, 55)
+        o.x = size_x - 2 + 128 + o.w
+    } else if o.x == 255 {
+        arch_height(o, 174)
+        o.x = 130 - size_x - o.w
+    } else if o.y == 0 {
+        arch_height(o, 81)
+        o.y = size_y - 2 + 128 + o.d
+    } else if o.y == 255 {
+        arch_height(o, 200)
+        o.y = 130 - size_y - o.d
+    } else {
+        return
+    }
+    o.flags.draw = 1
+    things[1].flags.draw = 1
+    things[1].x = o.x
+    things[1].y = o.y
+}
+
+table one_bit: u8[8] = |i| 1 << i
+
+inline fn enter_room() {
+    var room = things[0].room
+    if room_first == 0 {
+        save_treasures()
+    }
+    clear(&picture, sizeof(picture))
+    read_room(room)
+    find_treasures(room)
+    come_in(&things)
+    gate_moves = 0
+    gate_count = 0
+    ball_top = 0
+    spike_falls = 0
+    room_new = 1
+    spikes_rest = room & 1
+    visited[room >> 3] |= one_bit[room & 7]
+}
+
+// ------------------------------------------------------------------ the game
+
+fn space_up() {
+    while key(SPACE) { }
+    buzz($50, 24)
+}
+
+fn pause() {
+    var a = ~in($7EFE)
+    if a & 1 == 0 || a & $1E != 0 {
+        return
+    }
+    space_up()
+    while !key(SPACE) { }
+    space_up()
+}
+
+fn one_frame() {
+    live()
+    if leave != STAY {
+        return
+    }
+    clock += 1
+    chance += *ptr(clock) + clock.lo + clock.hi
+    room_first = 0
+    pause()
+    add_bubbles()
+    render()
+    if rising != 0 {
+        hum(rising)
+    }
+    if drawn < 6 {                        // the fewer things there are to draw, the longer it waits
+        repeat 6 - drawn bound 6 {
+            repeat 1280 { }
+        }
+    }
+    if room_new != 0 {
+        draw_status()
+    }
+    rising = 0
+}
+
+fn lose_life() -> u8 {
+    copy(&things, &start, 2 * sizeof(Thing))
+    changing = 0
+    if lives == 0 {
+        return 0
+    }
+    lives -= 1
+    var shape: u8 = (sky & 1) << 5
+    things[0].count = (things[0].count & 31) + shape
+    things[1].count = (things[1].count & 15) + shape + 32
+    return 1
+}
+
+fn play_game() {
+    while lose_life() != 0 {
+        loop {
+            leave = STAY
+            enter_room()
+            loop {
+                one_frame()
+                if leave != STAY {
+                    break
+                }
+                if things[0].pic | things[1].pic == 0 {
+                    break
+                }
+            }
+            if leave == OVER {
+                return
+            }
+            if leave == STAY {            // both halves are gone
+                break
+            }
+        }
+    }
+}
+
+table first_player: u8[16] = [120, 128, 128, 128, 5, 5, 23, $1C, 120, 128, 128, 140, 5, 5, 0, $1E]
+
+inline fn new_game() {
+    lives = 5
+    room_first = 1
+    seed += clock.lo
+    play(&start_game_tune, 0)
+    // the order in which the treasures are wanted
+    repeat (seed & 3) | 4 bound 7 {
+        var first = wanted[0]
+        copy(&wanted, &wanted + 1, NEEDED - 1)
+        wanted[NEEDED - 1] = first
+    }
+    copy(&start[0], &first_player[0], 8)
+    copy(&start[1], &first_player[8], 8)
+    start[0].count = 18
+    start[1].count = 34
+    var room = start_rooms[seed & 3]
+    start[0].room = room
+    start[1].room = room
+    sky = $58
+    sky_x = 176
+    var n = refresh() + seed
+    for t in treasures {
+        t.pic = n & 7 | 96
+        copy(&t.x, &t.x0, 4)
+        n += 1
+    }
+}
+
+// ------------------------------------------------------------------ menu and end
+
+fn menu_line(row: u8, on: u8) {
+    var a: u8* = attr(6, 0) + u16(row) * 32
+    repeat 22 {
+        *a = *a & $7F | on
+        a += 1
+    }
+}
+
+fn show_menu() {
+    for i in 0..4 {
+        var on: u8 = 0
+        if (method >> 1) & 3 == i {
+            on = 128
+        }
+        menu_line(i * 2 + 6, on)
+    }
+    menu_line(14, (method & 8) << 4)
+}
+
+table menu_text: Line[7] = [
+    [11, 4, $43, "ISOMETRIC"], [6, 6, $44, "1 KEYBOARD"], [6, 8, $44, "2 KEMPSTON JOYSTICK"],
+    [6, 10, $44, "3 CURSOR   JOYSTICK"], [6, 12, $44, "4 INTERFACE II"], [6, 14, $45, "5 DIRECTIONAL CONTROL"],
+    [6, 16, $47, "0 START GAME"]
+]
+
+fn menu() {
+    clear_screen()
+    draw_rows(&frame, len(frame))
+    show_all()
+    print_lines(&menu_text, len(menu_text))
+    show_menu()
+    var played: u8 = 0
+    var held5: u8 = 0
+    loop {
+        if played == 0 {
+            played = 1
+            play(&menu_tune, 1)
+        }
+        var a = ~in($F7FE)
+        var m = method
+        for i in 0..4 {
+            if a & one_bit[i] != 0 {
+                m = m & ~6 | i << 1
+            }
+        }
+        if a & 16 != 0 && held5 == 0 {
+            m ^= 8
+        }
+        held5 = a & 16
+        if m != method {
+            method = m
+            beep()
+            show_menu()
+        }
+        if key(0) {
+            return
+        }
+        seed += 1
+    }
+}
+
+table ratings: u8*[8] = [
+    "   POOR", " AVERAGE", "   FAIR", "   GOOD", "EXCELLENT", "MARVELLOUS", "   HERO", "ADVENTURER"
+]
+
+table won_text: Line[6] = [
+    [6, 5, $47, "THE BREW IS READY"], [6, 7, $46, "THE MAGIC WORKS"], [6, 9, $45, "THE CURSE IS LIFTED"],
+    [6, 11, $44, "THE BEAST IS GONE"], [6, 13, $43, "YOU ARE A MAN"], [6, 15, $42, "FAREWELL"]
+]
+
+table end_text: Line[6] = [
+    [11, 4, $47, "GAME  OVER"], [10, 8, $46, "TIME    DAYS"], [6, 10, $45, "PERCENTAGE OF QUEST"],
+    [8, 12, $45, "COMPLETED     :"], [6, 14, $43, "CHARMS COLLECTED"], [9, 17, $44, "OVERALL RATING"]
+]
+
+fn game_over() {
+    clear_screen()
+    if finished_brew != 0 {
+        print_lines(&won_text, len(won_text))
+        play(&game_complete_tune, 0)
+        wait_key()
+        clear_screen()
+    }
+    draw_rows(&frame, len(frame))
+    show_all()
+    var n: u8 = 0
+    for v in visited {
+        var bits_left = *v
+        while bits_left != 0 bound 8 {
+            n += bits_left & 1
+            bits_left >>= 1
+        }
+    }
+    n -= 1
+    print_lines(&end_text, len(end_text))
+    print days at 15, 8 digits 2 font small
+    print (u16(n + brewed * 2) * 165).hi at 19, 12 digits 3 font small
+    print brewed at 24, 14 digits 2 font small
+    n = (n >> 5) & 3
+    if finished_brew != 0 {
+        n += 4
+    }
+    print ratings[n] at 11, 19 font small colour $42
+    while any_key() != 0 { }
+    play(&game_over_tune, 1)
+    wait_key()
+}
+
+fn main() {
+    seed = *ptr($5C78)                    // the system's frame counter
+    loop {
+        clear($5BA0, 1376)
+        menu()
+        clear_screen()
+        new_game()
+        play_game()
+        game_over()
+    }
+}

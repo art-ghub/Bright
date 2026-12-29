@@ -1,0 +1,212 @@
+{
+    "name": "bright",
+    "displayName": "Bright",
+    "description": "The Bright language for the ZX Spectrum: compiler, projects, building, navigation, and debugging with DeZog",
+    "publisher": "bazarkin",
+    "version": "0.1.0",
+    "license": "MIT",
+    "icon": "icon.png",
+    "engines": {
+        "vscode": "^1.75.0"
+    },
+    "categories": [
+        "Programming Languages",
+        "Debuggers"
+    ],
+    "main": "./extension.js",
+    "activationEvents": [
+        "onLanguage:bright",
+        "workspaceContains:**/*.bri",
+        "onDebug",
+        "onDebugAdapterProtocolTracker:dezog",
+        "onTaskType:bright"
+    ],
+    "contributes": {
+        "languages": [
+            {
+                "id": "bright",
+                "aliases": [
+                    "Bright"
+                ],
+                "extensions": [
+                    ".bri"
+                ],
+                "configuration": "./language-configuration.json"
+            }
+        ],
+        "grammars": [
+            {
+                "language": "bright",
+                "scopeName": "source.bright",
+                "path": "./syntaxes/bright.tmLanguage.json"
+            }
+        ],
+        "breakpoints": [
+            {
+                "language": "bright"
+            }
+        ],
+        "views": {
+            "debug": [
+                {
+                    "id": "bright.variables",
+                    "name": "Bright",
+                    "when": "bright.debugging",
+                    "contextualTitle": "Bright"
+                }
+            ]
+        },
+        "taskDefinitions": [
+            {
+                "type": "bright",
+                "required": [
+                    "file"
+                ],
+                "properties": {
+                    "file": {
+                        "type": "string",
+                        "description": "The main .bri file of the program"
+                    },
+                    "target": {
+                        "type": "string",
+                        "description": "The machine: 48, 128, scorpion256, pentagon512, pentagon1024 or all"
+                    },
+                    "args": {
+                        "type": "array",
+                        "items": {
+                            "type": "string"
+                        },
+                        "description": "More options of the compiler"
+                    }
+                }
+            }
+        ],
+        "problemMatchers": [
+            {
+                "name": "bright",
+                "label": "Bright compiler",
+                "owner": "bright",
+                "source": "bright",
+                "fileLocation": [
+                    "autoDetect",
+                    "${workspaceFolder}"
+                ],
+                "pattern": {
+                    "regexp": "^(.*\\.bri):(\\d+): (error|warning): (.*)$",
+                    "file": 1,
+                    "line": 2,
+                    "severity": 3,
+                    "message": 4
+                }
+            }
+        ],
+        "configuration": {
+            "title": "Bright",
+            "properties": {
+                "bright.compiler": {
+                    "type": "string",
+                    "default": "",
+                    "description": "Path of the compiler. Empty: the one that comes with this extension."
+                },
+                "bright.main": {
+                    "type": "string",
+                    "default": "",
+                    "scope": "resource",
+                    "description": "The main .bri file of the project. Empty: the one that has fn main() and imports the file in front."
+                },
+                "bright.args": {
+                    "type": "array",
+                    "items": {
+                        "type": "string"
+                    },
+                    "default": [],
+                    "scope": "resource",
+                    "description": "More options of the compiler, for example --small"
+                },
+                "bright.emulator": {
+                    "type": "string",
+                    "default": "",
+                    "scope": "machine-overridable",
+                    "description": "The program that Run opens the .z80 file with. Empty: the one the system opens such files with."
+                },
+                "bright.port": {
+                    "type": "number",
+                    "default": 14000,
+                    "scope": "resource",
+                    "description": "The port of the debugger in the emulator"
+                }
+            }
+        },
+        "commands": [
+            {
+                "command": "bright.build",
+                "title": "Build",
+                "category": "Bright",
+                "icon": "$(tools)"
+            },
+            {
+                "command": "bright.run",
+                "title": "Run in Emulator",
+                "category": "Bright",
+                "icon": "$(play)"
+            },
+            {
+                "command": "bright.debug",
+                "title": "Debug with DeZog",
+                "category": "Bright",
+                "icon": "$(debug-alt)"
+            },
+            {
+                "command": "bright.clean",
+                "title": "Clean",
+                "category": "Bright",
+                "icon": "$(trash)"
+            },
+            {
+                "command": "bright.machine",
+                "title": "Choose Machine",
+                "category": "Bright"
+            },
+            {
+                "command": "bright.newProject",
+                "title": "New Project...",
+                "category": "Bright"
+            }
+        ],
+        "menus": {
+            "editor/title": [
+                {
+                    "command": "bright.build",
+                    "when": "resourceLangId == bright && resourceScheme == file",
+                    "group": "navigation@1"
+                },
+                {
+                    "command": "bright.run",
+                    "when": "resourceLangId == bright && resourceScheme == file",
+                    "group": "navigation@2"
+                },
+                {
+                    "command": "bright.debug",
+                    "when": "resourceLangId == bright && resourceScheme == file && bright.dezog && !inDebugMode",
+                    "group": "navigation@3"
+                },
+                {
+                    "command": "bright.clean",
+                    "when": "resourceLangId == bright && resourceScheme == file",
+                    "group": "navigation@4"
+                }
+            ],
+            "file/newFile": [
+                {
+                    "command": "bright.newProject"
+                }
+            ]
+        },
+        "viewsWelcome": [
+            {
+                "view": "workbench.explorer.emptyView",
+                "contents": "[New Bright Project](command:bright.newProject)"
+            }
+        ]
+    }
+}

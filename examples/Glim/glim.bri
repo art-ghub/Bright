@@ -1,0 +1,2155 @@
+// GLIM - a block-conjuring puzzle platformer for the 48K ZX Spectrum, written in Bright.
+//
+// Glim carries the last flame into a dark tower. In every room he takes the ember key,
+// reaches the gate, and conjures or smashes bricks to get there.
+//
+// How a game step works (20 a second, see play_room):
+//   1. read the keys, move Glim and everything else, check contacts
+//   2. render(): put the new picture together in "work", out of sight
+//   3. sync(): wait for the right frame
+//   4. show(): copy only the rectangles that changed to the screen, so nothing flickers
+//
+// Coordinates are screen pixels of the top left corner of a 16 x 16 object. Lines 0 to 15
+// hold the status text, so the room starts at y = 16. Blocks sit at x = 8, 24 ... 232.
+// A block index is row * 16 + column; column 0 is the side wall.
+//
+// Files: art.bri has all graphics, rooms.bri the rooms.
+
+target 48
+import "art.bri"
+import "rooms.bri"
+
+// The memory map. Move things here; the compiler places the buffers inside the regions and reports
+// anything that overlaps or does not fit. "./build.sh --report" prints the result.
+//
+// Memory below $8000 is slowed down by the ULA, so it holds what is not needed in every step.
+// The program starts with the functions that load rooms, so its first pages may be slow too.
+memory {
+    slow       $5B00..$73FF
+    program    $7400..$E3FF
+    fast       $E400..$FBFF
+    stack      $FC00..$FCFF
+    interrupts $FD00            // 257 bytes, and a jump at $FEFE
+}
+
+// ============================================================================
+// Buffers
+// ============================================================================
+
+// Colour of every character cell, 32 per row. Copied to the screen when a block changes.
+var acol: u8[768] at slow
+
+// Pixels of the room with blocks and items only, 32 bytes per line, starting at screen line 16.
+// Characters are wiped by copying from here.
+var clean: u8[5632] at slow aligned
+
+// Block types: EMPTY, STONE, BRICK or CRACKED. Row 0 is a stone ceiling, and rows 12 to 15 are
+// stone too, so the floor needs no special case.
+var map: u8[256] at fast aligned
+
+// Tile number of the item, gate or fire in each block, or 0. HIDDEN is added while it is inside a brick.
+var things: u8[256] at fast aligned
+
+// Same layout as "clean", with characters drawn in. show() copies from here to the screen.
+var work: u8[5632] at fast aligned
+
+// ============================================================================
+// Kinds and constants
+// ============================================================================
+// Block types in "map". They are also the numbers of their tiles.
+enum Block {
+    EMPTY,
+    STONE,
+    BRICK,
+    CRACKED,
+}
+
+// Actor kinds. Everything from MOTH to SHOT kills Glim on contact.
+enum Kind {
+    NONE,
+    HERO,
+    MOTH,       // flies level, turns at walls
+    CRAB,       // walks, turns at walls and edges
+    TOAD,       // a crab that also spits at Glim
+    SPARK,      // crawls along walls
+    IMP,        // walks off edges; comes out of a nest
+    HUNTER,     // an imp that turns towards Glim when it lands
+    SHOT,       // from a toad or a stone maw
+    BOLT,       // Glim's flame
+    PIXIE,      // worth catching
+    PUFF,       // smoke left by anything that dies
+}
+
+// Fixed places in "actors"; enemies start after them.
+const A_GLIM = 0
+const A_FLAME = 1
+const A_PIXIE = 2
+const A_FREE = 3
+const NACT = 16
+
+// Frame numbers: 0 to 23 are in the "cast" sheet, from FX on in the "fx" sheet.
+const FX = 32
+const LEFT = 12       // add to a "cast" frame to face left
+
+const HIDDEN = 128    // added to a thing that is still inside a brick
+const FLOOR = 176     // y of an object on the bottom row
+const TOP = 16        // y of an object on the top row; nothing may be drawn above it or below FLOOR
+
+// Directions of things that crawl along walls
+enum Direction {
+    D_LEFT = 1,
+    D_DOWN,
+    D_RIGHT,
+    D_UP,
+}
+
+// How a room ended ("ended")
+enum Ending {
+    DIED = 1,
+    GOT_OUT,
+}
+
+// Status lines that need redrawing ("hud")
+const H_SCORE = 1
+const H_REST = 2      // lives and oil
+
+const CHANGED = 128   // in Rect.h: a block changed there, so copy its colours too
+const TIME = 1000     // time for a room, in tens; it takes 100 seconds to run out
+const BONUS_TIME = 600 // the same for the bonus room
+
+struct Actor {
+    kind: Kind
+    x: u8
+    y: u8
+    dx: i8            // pixels per step, negative is left
+    dir: u8           // crawlers: D_LEFT to D_UP; pixie: vertical speed
+    hand: u8          // crawlers: 1 or 255 (-1), the side the wall is on
+    t: u8             // steps to pause; for PUFF, steps left
+    n: u8             // walkers: steps in the air; crawlers: 1 while there is no wall to follow
+    life: u8          // countdown for things that do not last
+    frame: u8
+    shown: u8         // 1 if it is on the screen now, at ox, oy
+    ox: u8
+    oy: u8
+}
+var actors: Actor[NACT]
+
+// A nest lets a creature out every 120 steps, to alternate sides.
+struct Nest {
+    on: u8
+    x: u8
+    y: u8
+    kind: Kind        // IMP or HUNTER
+    t: u8             // steps until the next one
+    dx: i8            // which way it goes
+}
+var nests: Nest[3]
+
+// A stone face that spits along its row.
+struct Maw {
+    dir: u8           // 0 unused, 1 right, 2 left
+    x: u8
+    y: u8
+}
+var maws: Maw[4]
+
+// Part of the picture that has to be copied to the screen.
+struct Rect {
+    col: u8           // first byte column
+    w: u8             // width in bytes: 2, 3 or 4
+    y: u8             // first line, counted from the top of the room
+    h: u8             // lines, plus CHANGED if a block changed
+}
+var rects: Rect[40]
+var nrects: u8 = 0
+
+// Timing
+var ticks: u8 = 0     // frames since the last step; the interrupt counts them
+var pace: u8 = 0      // 0 and 1 in turn: steps last 2 and 3 frames
+var count: u8 = 0     // game steps, used for everything periodic
+
+// Glim
+var hx: u8 = 0
+var hy: u8 = 0
+var left: u8 = 0      // 1 if he faces left
+var jump: u8 = 0      // steps of the jump left, 14 to 1; 0 when not jumping
+var jump_held: u8 = 0 // one jump for each press of the key
+var cast_held: u8 = 0 // the same for conjuring
+var pause: u8 = 0     // steps he stands still after conjuring or bumping his head
+var stride: u8 = 0    // counts steps walked, for the leg animation
+var pose: u8 = 0      // frame: 0 stand, 1 2 walk, 3 jump, 4 duck, 5 conjure
+var oil: u8 = 0       // flames he can throw
+
+// Keys that are down in this step
+var kl: u8 = 0        // left
+var kr: u8 = 0        // right
+var kj: u8 = 0        // jump
+var kc: u8 = 0        // duck
+var kw: u8 = 0        // conjure
+var kf: u8 = 0        // flame
+var joy: u8 = 0       // 1 if a Kempston joystick was chosen
+
+// The game
+var room: u8 = 0
+var next_room: u8 = 0 // where the gate leads, unless a star was found
+var starry: u8 = 0    // 1 if a star was found in this room
+var reached: u8 = 0   // the furthest room so far; the title screen offers to continue there
+var lives: u8 = 5
+var score: u16 = 0    // in tens
+var best: u16 = 100   // in tens
+var time: u16 = 0     // in tens
+var pixies: u8 = 0    // caught so far; the third gives a life
+var gate: u8 = 0      // block index of the gate
+
+// The brick that is appearing. It is solid from the start; this is only the picture.
+var grow_at: u8 = 0
+var grow_t: u8 = 0    // steps left
+
+// Bricks that are breaking. Their space is free at once; this is only the picture.
+struct Crumb {
+    i: u8             // block index
+    t: u8             // steps left
+}
+var crumbs: Crumb[4]
+
+// How the game stands
+var ended: u8 = 0     // 0 while playing, then DIED or GOT_OUT
+var hud: u8 = 0       // H_SCORE and H_REST
+var theme: u8 = 0     // row of "themes"
+
+// Everything that is not a block is bright white, so characters never change colour.
+const INK = WHITE | BRIGHT
+
+// Colours of stone, bricks and side walls. Rooms use rows 0 to 3 in turn, the bonus room row 4.
+table themes: u8[5][3] = [
+    [ CYAN | BRIGHT,   YELLOW,          BLUE | BRIGHT ],
+    [ YELLOW | BRIGHT, GREEN | BRIGHT,  MAGENTA | BRIGHT ],
+    [ YELLOW | BRIGHT, CYAN,            GREEN ],
+    [ CYAN | BRIGHT,   YELLOW | BRIGHT, RED | BRIGHT ],
+    [ GREEN | BRIGHT,  MAGENTA | BRIGHT, CYAN | BRIGHT ] ]
+
+// ============================================================================
+// Sound
+// ============================================================================
+// The interrupt plays one entry of the current effect in every frame, 50 a second.
+// An entry is one of:
+//   half a frequency in Hz    a tone
+//   N + d                     noise, rougher and lower for a bigger d (1 to 15)
+//   REST                      silence for one frame
+//   0                         the end
+const N = $8000
+const REST = 1
+
+table fx_step: u16[_] = [ 45, 0 ]
+table fx_shot: u16[_] = [ 420, 330, 260, 200, 150, 0 ]
+table fx_bump: u16[_] = [ N+8, 60, 45, 0 ]
+table fx_jump: u16[_] = [ 130, 155, 185, 220, 260, 310, 370, 440, 0 ]
+table fx_cast: u16[_] = [ 262, 523, 330, 659, 392, 784, 523, 1047, 0 ]
+table fx_smash: u16[_] = [ N+1, N+4, N+2, N+7, N+5, N+11, N+9, N+14, 0 ]
+table fx_flame: u16[_] = [ N+1, 500, N+2, 420, N+3, 340, N+5, 260, N+7, 180, 0 ]
+table fx_kill: u16[_] = [ 700, N+2, 560, N+3, 450, N+5, 360, 280, 220, 170, 130, 0 ]
+table fx_coin: u16[_] = [ 494, 494, 659, 659, 659, 659, 0 ]
+table fx_gem: u16[_] = [ 523, 523, 659, 659, 784, 784, 1047, 1047, 1047, 1047, 0 ]
+table fx_oil: u16[_] = [ 150, 200, 170, 230, 190, 260, 220, 300, 0 ]
+table fx_glass: u16[_] = [ 880, REST, 880, REST, 698, REST, 698, REST, 880, REST, 1047, 1047, 0 ]
+table fx_bell: u16[_] = [ 1047, 1319, 1047, 1319, 1047, 1319, 1047, 1319, 784, 988, 784, 988, 784, 988, 0 ]
+table fx_life: u16[_] = [
+    330, 330, 330, 392, 392, 392, 659, 659, 659, 523, 523, 523, 587, 587, 587, 784, 784, 784,
+    784, 784, 0 ]
+table fx_key: u16[_] = [
+    262, 262, 262, 330, 330, 330, 392, 392, 392, 523, 523, 523, 523, REST, N+12, N+14, 90, 70,
+    90, 70, 0 ]
+table fx_low: u16[_] = [ 440, 440, REST, 440, 440, 0 ]
+table fx_die: u16[_] = [
+    N+1, N+3, 440, 400, 420, 370, 390, 330, 350, 290, 310, 250, 270, 210, 230, 170, 190, 130,
+    150, 100, 110, 75, 85, 55, N+10, N+14, 0 ]
+table fx_leave: u16[_] = [
+    196, 196, 196, 196, 262, 262, 262, 262, 330, 330, 330, 330, 392, 392, 392, 392, 392, 392,
+    330, 330, 330, 392, 392, 392, 392, 392, 392, 392, 392, 0 ]
+table fx_start: u16[_] = [
+    131, 131, 131, 196, 196, 196, 262, 262, 262, 330, 330, 330, 392, 392, 392, 392, 392, 392,
+    0 ]
+table fx_over: u16[_] = [
+    196, 196, 196, 196, 196, 196, 196, 196, REST, 185, 185, 185, 185, 185, 185, 185, 185, REST,
+    175, 175, 175, 175, 175, 175, 175, 175, REST, 165, 165, 155, 165, 165, 155, 165, 165, 155,
+    165, 165, 155, 165, 155, 145, 135, 120, 105, 90, 75, 0 ]
+
+// Effect numbers, in order of importance: a higher one cuts off a lower one, never the other way round.
+enum Effect {
+    S_STEP,
+    S_SHOT,
+    S_BUMP,
+    S_JUMP,
+    S_CAST,
+    S_SMASH,
+    S_FLAME,
+    S_LOW,
+    S_KILL,
+    S_COIN,
+    S_OIL,
+    S_GEM,
+    S_GLASS,
+    S_BELL,
+    S_LIFE,
+    S_KEY,
+    S_LEAVE,
+    S_DIE,
+    S_START,
+    S_OVER,
+}
+
+// The effects by number
+table effects: u16*[len(Effect)] = [
+    &fx_step, &fx_shot, &fx_bump, &fx_jump, &fx_cast,
+    &fx_smash, &fx_flame, &fx_low, &fx_kill, &fx_coin,
+    &fx_oil, &fx_gem, &fx_glass, &fx_bell, &fx_life,
+    &fx_key, &fx_leave, &fx_die, &fx_start, &fx_over ]
+
+var cue: u16* = 0     // the next entry to play, 0 when silent
+var snd: u8 = 0       // number of the effect that is playing
+var phase: u16 = 0    // position in the sound wave, kept so that frames join smoothly
+
+// Half the frequency of each MIDI note.
+table half_hz: u16[90] = |n| round(440 * pow(2, (n - 69) / 12.0) / 2)
+
+// Title music: MIDI notes, 8 frames each, 0 is a rest.
+table song: u8[64] = [
+    57,0,64,0,60,0,64,0, 57,0,64,62,60,0,59,0,  53,0,60,0,57,0,60,0, 55,0,62,60,59,0,55,0,
+    57,0,64,0,69,0,67,64, 65,0,64,62,60,0,62,0,  52,0,59,0,56,0,59,62, 57,0,60,64,69,0,0,0 ]
+
+var music: u8 = 0     // 1 while the title music plays
+var song_at: u8 = 0   // current note
+var song_t: u8 = 0    // frames of it left
+
+// Start an effect, unless something more important is playing.
+fn sound(n: u8) {
+    if cue != 0 && n < snd {
+        return
+    }
+    snd = n
+    cue = effects[n]
+}
+
+// A square wave: the bit sent to the speaker comes from a counter, so every pitch takes the same time.
+fn tone(step: u16) {
+    var p = phase
+    unroll 2 {
+        repeat 220 {
+            p += step
+            // bit 14 of the counter becomes bit 4 of the port: the speaker. The border stays black
+            out 254, (p.hi >> 2) & 16
+        }
+    }
+    phase = p
+}
+
+// Noise: one bit from each ROM byte, with a pause of d between them.
+// The start moves with the frame counter so that it does not repeat.
+fn noise(d: u8) {
+    var p: u8* = word(ticks & 31, ticks)
+    repeat 90 {
+        // bit 4 is the speaker
+        out 254, *p++ & 16
+        repeat d bound 15 { }
+    }
+}
+
+// Runs 50 times a second: counts frames and plays the sound for this one.
+// Sound effects come first; the music fills the gaps.
+interrupt fn frame() budget 30000 {
+    ticks += 1
+    if cue != 0 {
+        var p = cue
+        var s: u16 = *p++
+        if s == 0 {
+            cue = 0
+        } else {
+            cue = p
+            if s.hi & 128 != 0 {
+                noise(s.lo)
+            } else if s != REST {
+                tone(s)
+            }
+        }
+    } else if music {
+        if song_t == 0 {
+            song_t = 8
+            song_at = (song_at + 1) & 63
+        }
+        song_t -= 1
+        var n = song[song_at]
+        // a short gap at the end keeps repeated notes apart
+        if n != 0 && song_t > 1 {
+            tone(half_hz[n])
+        }
+    }
+}
+
+// ============================================================================
+// Blocks
+// ============================================================================
+
+// Index of the block that covers pixel x, y. Blocks start at x = 8, hence the + 8.
+// For x from 248 up the sum wraps to column 0, so one column serves as both side walls.
+inline fn block_at(x: u8, y: u8) -> u8 {
+    return (y & $F0) | (u8(x + 8) >> 4)
+}
+
+// Is there a block at this pixel? Returns its type, 0 for none.
+fn solid(x: u8, y: u8) -> u8 {
+    return map[block_at(x, y)]
+}
+
+// Remember a rectangle that has to be redrawn: w bytes wide, y counts from the top of the room.
+fn mark(col: u8, w: u8, y: u8, h: u8) {
+    if nrects >= 40 {
+        return
+    }
+    var r: Rect* = &rects + u16(nrects) * sizeof(Rect)
+    r.col = col
+    r.w = w
+    r.y = y
+    r.h = h
+    nrects += 1
+}
+
+// Redraw block i in the clean picture and have it copied to the screen.
+fn draw_block(i: u8) {
+    var t = map[i]
+    var th = things[i]
+    if t == EMPTY {
+        if th < HIDDEN {
+            t = th
+        }
+        // a brick is breaking here: show that instead, but never hide something deadly
+        if t != T_FLAME {
+            for c in crumbs {
+                if c.t != 0 && c.i == i {
+                    t = T_BREAK + 4 - c.t
+                }
+            }
+        }
+    } else if th == T_MAWR || th == T_MAWL {
+        t = th
+    }
+    // colour: white, unless it is a block
+    var c: u8 = INK
+    if t == STONE || th == T_MAWR || th == T_MAWL {
+        c = themes[theme][0]
+    }
+    if t == BRICK || t == CRACKED {
+        c = themes[theme][1]
+    }
+    if t == BRICK && grow_t != 0 && i == grow_at {
+        t = T_GROW + 3 - grow_t
+        // a white flash first, then the brick's own colour
+        if grow_t > 1 {
+            c = INK
+        }
+    }
+    // pixels, then the four colour cells of the block
+    var x: u8 = (i << 4) - 8
+    var y: u8 = (i & $F0) - 16
+    draw tile[t] at x, y set to clean
+    var a: u8* = &acol + (u16(y >> 3) + 2) * 32 + (x >> 3)
+    *a++ = c
+    *a = c
+    a += 31
+    *a++ = c
+    *a = c
+    mark(x >> 3, 2, y, 16 + CHANGED)
+}
+
+// Start the breaking animation of block i.
+fn crumble(i: u8) {
+    for c in crumbs {
+        if c.t == 0 || c.i == i {
+            c.i = i
+            c.t = 4
+            return
+        }
+    }
+}
+
+// Remove a brick: reveal what was inside, animate it, and drop a fire that stood on it.
+fn clear_block(i: u8) {
+    map[i] = EMPTY
+    things[i] &= ~HIDDEN
+    crumble(i)
+    draw_block(i)
+    var up: u8 = i - 16
+    // a thorn fire above has lost its floor: let it drop to the next block
+    if things[up] == T_FLAME {
+        var d = i
+        while map[d + 16] == EMPTY bound 11 {
+            d += 16
+        }
+        things[up] = 0
+        draw_block(up)
+        if things[d] == 0 {
+            things[d] = T_FLAME
+            draw_block(d)
+        }
+    }
+}
+
+// Something hit the block at x, y. Returns 1 if a brick gave way.
+fn smash(x: u8, y: u8) -> u8 {
+    var i = block_at(x, y)
+    // empty space and stone do not break
+    if map[i] < BRICK {
+        return 0
+    }
+    clear_block(i)
+    sound(S_SMASH)
+    return 1
+}
+
+// The same four tests serve everything that moves.
+// Is there a wall to the right of an object at x, y? It may overlap a block by 4 pixels first.
+fn wall_right(x: u8, y: u8) -> u8 {
+    return solid(x + 12, y) | solid(x + 12, y + 15)
+}
+
+// The same to the left.
+fn wall_left(x: u8, y: u8) -> u8 {
+    return solid(x + 3, y) | solid(x + 3, y + 15)
+}
+
+// Is either foot on a block in the line y? Feet are 8 pixels wide.
+fn pair(x: u8, y: u8) -> u8 {
+    return solid(x + 4, y) | solid(x + 11, y)
+}
+
+// Does an object at x, y stand on something? Only possible when y is on the block grid.
+fn on_floor(x: u8, y: u8) -> u8 {
+    if y & 15 != 0 {
+        return 0
+    }
+    return pair(x, y + 16)
+}
+
+// Is there a wall in the direction the actor moves?
+fn wall_ahead(a: Actor*) -> u8 {
+    if a.dx < 0 {
+        return wall_left(a.x, a.y)
+    }
+    return wall_right(a.x, a.y)
+}
+
+// ============================================================================
+// Drawing
+// ============================================================================
+
+// Copy h lines of w bytes from "clean" at s to "work" at d.
+// There is one loop for each width from 2 to 4: k is a constant in each copy. The pointers are
+// pinned to hl and de so that *d++ = *s++ becomes ldi.
+fn wipe_lines(s: u8* in hl, d: u8* in de, h: u8, w: u8) {
+    unroll 3 as k {
+        if w == k + 2 {
+            repeat h bound 32 {
+                unroll k + 2 {
+                    *d++ = *s++
+                }
+                // on to the next line, 32 bytes further. The buffers have the same layout and start on
+                // page boundaries, so d differs from s only in the high byte: cheaper than adding again
+                s += 30 - k
+                d.lo = s.lo
+                d.hi = s.hi + high(&work - &clean)
+            }
+            return
+        }
+    }
+}
+
+// Copy h lines of w bytes from "work" at s to the screen at d, in the same way.
+fn copy_lines(s: u8* in hl, d: u8* in de, h: u8, w: u8) {
+    unroll 3 as k {
+        if w == k + 2 {
+            repeat h bound 32 {
+                unroll k + 1 {
+                    *d++ = *s++
+                }
+                *d = *s
+                // "work" has 32 bytes in a line; on the screen go back to the first column and one line down
+                s += 31 - k
+                d.lo -= k + 1
+                down d
+            }
+            return
+        }
+    }
+}
+
+// Copy two rows of colour cells, 4 wide.
+fn copy_colours(s: u8* in hl, d: u8* in de) {
+    repeat 2 {
+        unroll 4 {
+            *d++ = *s++
+        }
+        s += 28
+        d += 28
+    }
+}
+
+// Wipe the characters: copy every marked rectangle from "clean" to "work".
+fn restore() {
+    var n = nrects
+    if n == 0 {
+        return
+    }
+    var r: Rect* = &rects
+    repeat n {
+        var from: u16 = word(high(&clean) + (r.y >> 3), (r.y << 5) | r.col)
+        wipe_lines(from, from + (&work - &clean), r.h & ~CHANGED, r.w)
+        r += sizeof(Rect)
+    }
+}
+
+// Copy every marked rectangle from "work" to the screen, then forget them.
+fn show() {
+    var n = nrects
+    nrects = 0
+    if n == 0 {
+        return
+    }
+    var r: Rect* = &rects
+    repeat n {
+        var top: u8* = scr(0, r.y + 16)
+        top.lo |= r.col
+        copy_lines(word(high(&work) + (r.y >> 3), (r.y << 5) | r.col), top, r.h & ~CHANGED, r.w)
+        // colours, only where a block changed
+        if r.h & CHANGED != 0 {
+            var cells: u16 = (u16(r.y >> 3) + 2) * 32 + r.col
+            copy_colours(&acol + cells, $5800 + cells)
+        }
+        r += sizeof(Rect)
+    }
+}
+
+// Mark the area each actor covered in the last step together with the area it covers now.
+fn mark_actors() {
+    for a in actors {
+        if a.kind | a.shown {
+            // where it is now, or was if it is gone
+            var x0 = a.x
+            var y0 = a.y
+            if a.kind == NONE {
+                x0 = a.ox
+                y0 = a.oy
+            }
+            var x1 = x0
+            var h: u8 = 16
+            // stretch it to cover the old place too
+            if a.shown {
+                if a.ox < x0 {
+                    x0 = a.ox
+                }
+                if a.ox > x1 {
+                    x1 = a.ox
+                }
+                if a.oy < y0 {
+                    h += y0 - a.oy
+                    y0 = a.oy
+                } else {
+                    h += a.oy - y0
+                }
+            }
+            // whole bytes from the first pixel to the last
+            var col: u8 = x0 >> 3
+            mark(col, ((x1 + 15) >> 3) - col + 1, y0 - 16, h)
+        }
+    }
+}
+
+// Draw every actor into "work" and remember where it is.
+fn draw_actors() {
+    for a in actors {
+        a.shown = 0
+        if a.kind {
+            a.shown = 1
+            a.ox = a.x
+            a.oy = a.y
+            if a.frame >= FX {
+                draw fx[a.frame - FX] at a.x, a.y - 16 mask to work
+            } else {
+                draw cast[a.frame] at a.x, a.y - 16 mask to work
+            }
+        }
+    }
+}
+
+// Put the next picture together in "work". Nothing is visible until show().
+fn render() {
+    mark_actors()
+    restore()
+    draw_actors()
+}
+
+// Wait for the next step: 2 and 3 frames in turn, 20 steps a second.
+fn sync() {
+    pace ^= 1
+    // if this step took too long, ticks is already there and the game just runs a little slower
+    while ticks < pace + 2 {
+        wait frame
+    }
+    ticks = 0
+}
+
+// ============================================================================
+// Actors
+// ============================================================================
+var spare: Actor* = 0    // the actor that grab() found
+
+// Find a free actor from slot 3 up; spare points at it. Returns 0 if there is none.
+fn grab() -> u8 {
+    var a: Actor* = &actors + A_FREE * sizeof(Actor)
+    repeat NACT - A_FREE {
+        // one that has just died still has to be wiped from the screen
+        if a.kind == NONE && a.shown == 0 {
+            spare = a
+            return 1
+        }
+        a += sizeof(Actor)
+    }
+    return 0
+}
+
+// First frame of each kind of actor
+table looks: u8[12] = [0, 0, 6, FX, 8, FX + 2, 10, 10, FX + 4, FX + 5, FX + 7, FX + 9]
+
+// Fill in an actor. dx is its speed; the first frame comes from "looks".
+fn place(a: Actor*, kind: Kind, x: u8, y: u8, dx: i8) {
+    a.kind = kind
+    a.x = x
+    a.y = y
+    a.dx = dx
+    a.t = 0
+    a.n = 0
+    a.life = 0
+    a.dir = 0
+    a.frame = looks[kind]
+    if dx < 0 && a.frame < FX {
+        a.frame += LEFT
+    }
+}
+
+// Create an actor in a free place. "spare" points at it. Returns 0 if there is no room.
+fn spawn(kind: Kind, x: u8, y: u8, dx: i8) -> u8 {
+    if grab() == 0 {
+        return 0
+    }
+    place(spare, kind, x, y, dx)
+    return 1
+}
+
+// Both differences from -8 to 9: used for every contact.
+fn touches(a: Actor*, x: u8, y: u8) -> u8 {
+    // one unsigned comparison checks both ends of the range
+    if u8(x - a.x + 8) >= 18 {
+        return 0
+    }
+    if u8(y - a.y + 8) >= 18 {
+        return 0
+    }
+    return 1
+}
+
+// Turn round; if a brick was in the way, smash it.
+fn turn(a: Actor*) -> u8 {
+    // the pixel just beyond the side it is facing
+    var x: u8 = a.x - 9
+    if a.dx >= 0 {
+        x = a.x + 16
+    }
+    a.dx = -a.dx
+    return smash(x, a.y)
+}
+
+// Move by the actor's own speed.
+inline fn go(a: Actor*) {
+    a.x += a.dx
+}
+
+// Choose one of two walking frames by position, facing the way it moves.
+fn face(a: Actor*, base: u8) {
+    var f = base
+    if (a.x >> 2) & 1 != 0 {
+        f += 1
+    }
+    if a.dx < 0 {
+        f += LEFT
+    }
+    a.frame = f
+}
+
+// Moths fly level. After smashing a brick they wait 5 steps.
+fn move_moth(a: Actor*) {
+    if a.t == 0 {
+        if wall_ahead(a) != 0 && turn(a) != 0 {
+            a.t = 5
+        } else {
+            go(a)
+        }
+    }
+    if a.t {
+        a.t -= 1
+    }
+    // flap
+    var f: u8 = 6
+    if count & 2 != 0 {
+        f = 7
+    }
+    if a.dx < 0 {
+        f += LEFT
+    }
+    a.frame = f
+}
+
+// Fire a shot, if there is a free actor.
+fn shoot(x: u8, y: u8, dx: i8) {
+    if spawn(SHOT, x, y, dx) {
+        sound(S_SHOT)
+    }
+}
+
+// Crabs and toads: turn at walls and edges, smash bricks in the way.
+fn move_walker(a: Actor*) {
+    if on_floor(a.x, a.y) == 0 {
+        // hangs in the air for 4 steps, falls for 4, then dies
+        if a.n >= 4 {
+            a.y += 4
+        }
+        a.n += 1
+        if a.n == 8 {
+            kill(a)
+        }
+        return
+    }
+    a.n = 0
+    // look one foot ahead for an edge
+    var ahead: u8 = a.x + 8
+    if a.dx < 0 {
+        ahead = a.x - 9
+    }
+    if on_floor(ahead, a.y) == 0 || wall_ahead(a) != 0 {
+        // turn() has turned it; after smashing a brick it goes on the same way instead
+        if turn(a) {
+            a.dx = -a.dx
+            a.t = 10
+        }
+    }
+    if a.t {
+        a.t -= 1
+    } else {
+        go(a)
+    }
+}
+
+// Is Glim in front of the toad, and within 16 pixels of its height?
+fn sees_glim(a: Actor*) -> u8 {
+    if u8(hy - a.y + 16) > 32 {
+        return 0
+    }
+    // facing him?
+    if hx < a.x {
+        return a.dx < 0
+    }
+    return a.dx >= 0
+}
+
+// Toads spit every 32nd step while they see Glim, and walk like crabs otherwise.
+fn move_toad(a: Actor*) {
+    var f: u8 = 8
+    if on_floor(a.x, a.y) != 0 && sees_glim(a) != 0 {
+        if count & 31 == 0 {
+            var d: i8 = 4
+            if a.dx < 0 {
+                d = -4
+            }
+            shoot(a.x, a.y, d)
+        }
+        // mouth open for a moment
+        if count & 31 < 6 {
+            f = 9
+        }
+    } else {
+        move_walker(a)
+    }
+    // it may have fallen and died in move_walker
+    if a.kind != TOAD {
+        return
+    }
+    if a.dx < 0 {
+        f += LEFT
+    }
+    a.frame = f
+}
+
+// Creatures from nests do not live forever.
+fn age(a: Actor*) {
+    a.life -= 1
+    if a.life == 0 {
+        kill(a)
+    }
+}
+
+// Imps walk off edges, fall, and turn at walls.
+fn move_imp(a: Actor*) {
+    if on_floor(a.x, a.y) == 0 {
+        a.y += 4
+    } else {
+        if wall_ahead(a) != 0 && turn(a) != 0 {
+            a.t = 5
+        }
+        if a.t {
+            a.t -= 1
+        } else {
+            go(a)
+        }
+    }
+    face(a, 10)
+    if count & 1 != 0 {
+        age(a)
+    }
+}
+
+// Hunters turn towards Glim each time they land.
+fn move_hunter(a: Actor*) {
+    if on_floor(a.x, a.y) == 0 {
+        a.y += 4
+        a.t = 3
+        a.n = 1
+    } else {
+        // just landed: go for Glim
+        if a.n {
+            a.dx = 2
+            if hx < a.x {
+                a.dx = -2
+            }
+        }
+        a.n = 0
+        if wall_ahead(a) != 0 && turn(a) != 0 {
+            // smashed a brick: keep going the same way
+            a.dx = -a.dx
+            a.t = 10
+        }
+        if a.t {
+            a.t -= 1
+        } else {
+            go(a)
+        }
+    }
+    face(a, 10)
+    if count & 3 == 0 {
+        age(a)
+    }
+}
+
+// Shots fly until they hit something. A brick breaks.
+fn move_shot(a: Actor*) {
+    a.frame = FX + 4
+    if wall_ahead(a) {
+        var x: u8 = a.x + 16
+        if a.dx < 0 {
+            x = a.x - 9
+        }
+        smash(x, a.y)
+        kill(a)
+    } else {
+        go(a)
+    }
+}
+
+// Sparks and Glim's flame follow walls. dir: 1 left 2 down 3 right 4 up;
+// hand: 1 or -1, the side the wall is on; n: 1 while there is no wall to follow.
+fn feels(d: u8, x: u8, y: u8) -> u8 {
+    match d {
+        D_LEFT {
+            return solid(x + 3, y + 4) | solid(x + 3, y + 11)
+        }
+        D_DOWN {
+            if y >= FLOOR {
+                return 1
+            }
+            // crawlers overlap the block they are on by 4 pixels
+            if u8(y - 4) & 15 != 0 {
+                return 0
+            }
+            return pair(x, y + 12)
+        }
+        D_RIGHT {
+            return solid(x + 12, y + 4) | solid(x + 12, y + 11)
+        }
+        else {
+            // no overlap at the ceiling: that would be outside the room
+            if y <= TOP {
+                return 1
+            }
+            if u8(y + 4) & 15 != 0 {
+                return 0
+            }
+            return pair(x, y - 4)
+        }
+    }
+}
+
+// Move by "speed" pixels in direction d.
+fn advance(a: Actor*, d: u8, speed: u8) {
+    match d {
+        D_LEFT {
+            a.x -= speed
+        }
+        D_DOWN {
+            a.y += speed
+        }
+        D_RIGHT {
+            a.x += speed
+        }
+        else {
+            a.y -= speed
+        }
+    }
+}
+
+// One step along the walls:
+//   a wall ahead: turn away from the wall side
+//   a wall beside: go on
+//   neither: turn round the corner, towards the wall side
+//   still nothing: go straight until there is a wall again
+fn crawl(a: Actor*, speed: u8) {
+    var d = a.dir
+    // the direction of the wall it follows
+    var side: u8 = (d - 1 + a.hand) & 3
+    side += 1
+    var ahead = feels(d, a.x, a.y)
+    var beside = feels(side, a.x, a.y)
+    if ahead | beside {
+        a.n = 0
+    }
+    // lost: straight on until a wall turns up
+    if a.n {
+        advance(a, d, speed)
+        return
+    }
+    if ahead {
+        d = (d - 1 - a.hand) & 3
+        d += 1
+        a.dir = d
+        advance(a, d, speed)
+        return
+    }
+    if beside {
+        advance(a, d, speed)
+        return
+    }
+    // round the corner
+    advance(a, side, speed)
+    if feels(D_LEFT, a.x, a.y) | feels(D_DOWN, a.x, a.y) | feels(D_RIGHT, a.x, a.y) | feels(D_UP, a.x, a.y) {
+        a.dir = side
+        return
+    }
+    // no wall there either: undo that and go straight until there is one
+    advance(a, ((side + 1) & 3) + 1, speed)
+    a.n = 1
+    advance(a, d, speed)
+}
+
+// The pixie bounces round the room, through blocks, until it is caught or its time is up.
+fn move_pixie(a: Actor*) {
+    // Choose the direction by the side it is on, before moving: it starts at the gate, which can be in a corner,
+    // and must neither get stuck there nor leave the room.
+    if a.x <= 12 {
+        a.dx = 2
+    }
+    if a.x >= 228 {
+        a.dx = -2
+    }
+    if a.y <= TOP + 4 {
+        a.dir = 1
+    }
+    if a.y >= FLOOR - 4 {
+        a.dir = 255
+    }
+    a.x += a.dx
+    a.y += a.dir
+    a.frame = FX + 7
+    if count & 2 != 0 {
+        a.frame = FX + 8
+    }
+    a.life -= 1
+    if a.life == 0 {
+        a.kind = NONE
+    }
+}
+
+// Turn an actor into a puff of smoke.
+fn kill(a: Actor*) {
+    a.kind = PUFF
+    a.t = 6
+    a.frame = FX + 9
+}
+
+// Three frames of smoke, then nothing.
+fn move_puff(a: Actor*) {
+    a.t -= 1
+    if a.t == 0 {
+        a.kind = NONE
+        return
+    }
+    a.frame = FX + 11 - (a.t >> 1)
+}
+
+// Add to the score, in tens.
+fn points(n: u16) {
+    score += n
+    hud |= H_SCORE
+}
+
+// What a creature hit by the flame leaves behind.
+table drops: u8[8] = [T_COIN, T_COIN, T_COIN, T_RING, T_RING, T_GEM, T_COIN, T_FLASK]
+
+// Has Glim's flame hit a creature? It turns to smoke and may leave something behind.
+fn burn() {
+    if actors[A_FLAME].kind != BOLT {
+        return
+    }
+    for a in actors {
+        if a.kind >= MOTH && a.kind < SHOT {
+            if touches(a, actors[A_FLAME].x, actors[A_FLAME].y) {
+                kill(a)
+                points(20)
+                sound(S_KILL)
+                // the flame goes out too
+                actors[A_FLAME].life = 1
+                var i = block_at(a.x + 8, a.y + 8)
+                // leave something, if the block is free
+                if map[i] | things[i] == 0 {
+                    things[i] = drops[rnd() & 7]
+                    draw_block(i)
+                }
+                return
+            }
+        }
+    }
+}
+
+// Move everything except Glim.
+fn move_actors() {
+    for a in actors {
+        match a.kind {
+            MOTH {
+                move_moth(a)
+            }
+            CRAB {
+                move_walker(a)
+                // it may have just died
+                if a.kind == CRAB {
+                    a.frame = FX
+                    if (a.x >> 2) & 1 != 0 {
+                        a.frame = FX + 1
+                    }
+                }
+            }
+            TOAD {
+                move_toad(a)
+            }
+            SPARK {
+                crawl(a, 2)
+                a.frame = FX + 2
+                if count & 2 != 0 {
+                    a.frame = FX + 3
+                }
+            }
+            IMP {
+                move_imp(a)
+            }
+            HUNTER {
+                move_hunter(a)
+            }
+            SHOT {
+                move_shot(a)
+            }
+            BOLT {
+                crawl(a, 4)
+                a.frame = FX + 5
+                if count & 1 != 0 {
+                    a.frame = FX + 6
+                }
+                a.life -= 1
+                if a.life == 0 {
+                    kill(a)
+                }
+            }
+            PIXIE {
+                move_pixie(a)
+            }
+            PUFF {
+                move_puff(a)
+            }
+            else {
+                // a free slot; Glim himself is not in this list of moves
+            }
+        }
+    }
+}
+
+// Let creatures out of nests, and make the stone maws spit every 64th step.
+fn run_nests() {
+    for n in nests {
+        if n.on {
+            if n.t {
+                n.t -= 1
+            } else {
+                n.t = 120
+                if spawn(n.kind, n.x, n.y, n.dx) {
+                    spare.life = 100
+                    spare.frame = 10
+                }
+                n.dx = -n.dx
+            }
+        }
+    }
+    if count & 63 == 0 {
+        for m in maws {
+            if m.dir == 1 {
+                shoot(m.x + 12, m.y, 4)
+            }
+            if m.dir == 2 {
+                shoot(m.x - 12, m.y, -4)
+            }
+        }
+    }
+}
+
+// ============================================================================
+// Glim
+// ============================================================================
+
+// Read the keyboard, and the joystick if it was chosen, into kl to kf.
+fn read_keys() {
+    kl = key(O)
+    kr = key(P)
+    kj = key(Q)
+    kc = key(A)
+    kw = key(M) || key(SPACE)
+    kf = key(V) || key(N)
+    if joy {
+        // Kempston: right, left, down, up, fire
+        var j = in(31)
+        if j & 1 != 0 {
+            kr = 1
+        }
+        if j & 2 != 0 {
+            kl = 1
+        }
+        if j & 4 != 0 {
+            kc = 1
+        }
+        if j & 8 != 0 {
+            kj = 1
+        }
+        if j & 16 != 0 {
+            kw = 1
+        }
+    }
+}
+
+// The conjure key: remove the brick in front of Glim, or make one if the space is free.
+// While ducking it works one block lower.
+fn conjure() {
+    if pause {
+        return
+    }
+    // once for each press
+    if kw == 0 {
+        cast_held = 0
+        return
+    }
+    if cast_held {
+        return
+    }
+    cast_held = 1
+    pause = 5
+    pose = 5
+    // the block in front of him
+    var x: u8 = hx + 26
+    if left {
+        x = hx - 12
+    }
+    var y = hy
+    if kc {
+        // nothing below the bottom row, and not while in the air
+        if hy == FLOOR || on_floor(hx, hy) == 0 {
+            return
+        }
+        y += 16
+    }
+    var i = block_at(x, y)
+    var m = map[i]
+    if m == STONE {
+        return
+    }
+    if m {
+        clear_block(i)
+        sound(S_SMASH)
+        return
+    }
+    // never on top of an item, the gate or a fire
+    if things[i] {
+        return
+    }
+    var bx: u8 = (i << 4) - 8
+    var by: u8 = i & $F0
+    // nor where a creature is
+    for a in actors {
+        if a.kind != NONE && a.kind != HERO && a.kind != PUFF {
+            if u8(a.x - bx + 14) < 29 {
+                if u8(a.y - by + 14) < 29 {
+                    return
+                }
+            }
+        }
+    }
+    map[i] = BRICK
+    // finish the previous brick if it is still growing
+    if grow_t {
+        grow_t = 0
+        draw_block(grow_at)
+    }
+    grow_at = i
+    grow_t = 3
+    draw_block(i)
+    sound(S_CAST)
+}
+
+// How far Glim moves down in each step of a jump; read from the end, 14 to 1.
+table arc: i8[15] = [0, 4, 4, 2, 2, 2, 2, 0, 0, -2, -2, -2, -2, -4, -4]
+
+// Glim jumped under a block: a brick cracks first and breaks the second time.
+fn bump_head() {
+    var i = block_at(hx + 8, hy - 1)
+    if map[i] == BRICK {
+        map[i] = CRACKED
+        draw_block(i)
+        sound(S_BUMP)
+    } else if map[i] == CRACKED {
+        clear_block(i)
+        sound(S_SMASH)
+    }
+}
+
+// Move Glim: jump, fall or walk, and choose his pose.
+fn move_glim() {
+    if pause {
+        pause -= 1
+        if pause {
+            return
+        }
+    }
+    pose = 0
+    var walk: u8 = 1
+    var crouch = kc
+    var floor = on_floor(hx, hy)
+    // landing ends the jump, but not in its first two steps
+    if jump != 0 && jump < 12 && floor != 0 {
+        jump = 0
+    }
+    if jump {
+        hy += arc[jump]
+        jump -= 1
+        crouch = 0
+    } else if floor == 0 {
+        hy += 4
+        crouch = 0
+    } else if crouch == 0 {
+        if kj == 0 {
+            jump_held = 0
+        } else if jump_held == 0 {
+            jump_held = 1
+            // something right above: bump it instead of jumping
+            if pair(hx, hy - 8) {
+                bump_head()
+                pause = 5
+                pose = 3
+                walk = 0
+            } else {
+                jump = 14
+                sound(S_JUMP)
+            }
+        }
+    }
+    // both keys at once cancel out
+    if walk != 0 && kl != kr {
+        left = kl
+        if left {
+            if wall_left(hx, hy) == 0 {
+                hx -= 2
+                stride += 1
+                pose = 1
+            }
+        } else {
+            if wall_right(hx, hy) == 0 {
+                hx += 2
+                stride += 1
+                pose = 1
+            }
+        }
+        if pose == 1 {
+            if stride & 3 == 0 && floor != 0 {
+                sound(S_STEP)
+            }
+            // stand, stride, stand, other foot
+            match (stride >> 1) & 3 {
+                1 {
+                    pose = 1
+                }
+                3 {
+                    pose = 2
+                }
+                else {
+                    pose = 0
+                }
+            }
+        }
+    }
+    if crouch {
+        pose = 4
+    }
+    if on_floor(hx, hy) == 0 {
+        pose = 3
+    }
+}
+
+// Throw a flame, if there is oil and the last one is gone. It crawls along the walls.
+fn throw_flame() {
+    if kf == 0 || oil == 0 || actors[A_FLAME].kind != NONE || actors[A_FLAME].shown != 0 {
+        return
+    }
+    oil -= 1
+    hud |= 2
+    // crawlers sit 4 pixels lower than walkers, except on the bottom row
+    var y = hy
+    if y != FLOOR {
+        y = (y & $F8) + 4
+    }
+    place(&actors[A_FLAME], BOLT, hx & $F8, y, 0)
+    actors[A_FLAME].life = 50
+    actors[A_FLAME].dir = D_RIGHT
+    actors[A_FLAME].hand = 255
+    if left {
+        actors[A_FLAME].dir = D_LEFT
+        actors[A_FLAME].hand = 1
+    }
+    sound(S_FLAME)
+}
+
+// Glim is over a thing in block i: collect it, or suffer it.
+fn take(i: u8) {
+    var t = things[i]
+    match t {
+        T_FLAME {
+            ended = DIED
+            return
+        }
+        T_OPEN {
+            ended = GOT_OUT
+            return
+        }
+        T_KEY {
+            things[gate] = T_OPEN
+            draw_block(gate)
+            sound(S_KEY)
+        }
+        T_COIN {
+            points(10)
+            sound(S_COIN)
+        }
+        T_RING {
+            points(20)
+            sound(S_COIN)
+        }
+        T_GEM {
+            points(100)
+            sound(S_GEM)
+        }
+        T_CROWN {
+            points(500)
+            sound(S_GEM)
+        }
+        T_FLASK {
+            if oil < 9 {
+                oil += 1
+            }
+            hud |= H_REST
+            sound(S_OIL)
+        }
+        T_GLASS {
+            time = TIME
+            sound(S_GLASS)
+        }
+        T_STAR {
+            starry = 1
+            points(50)
+            sound(S_LIFE)
+        }
+        T_BELL {
+            place(&actors[A_PIXIE], PIXIE, u8(gate << 4) - 8, gate & $F0, 2)
+            actors[A_PIXIE].dir = 1
+            actors[A_PIXIE].life = 250
+            sound(S_BELL)
+        }
+        else {
+            // the shut gate, a nest or a maw: nothing happens
+            return
+        }
+    }
+    things[i] = 0
+    draw_block(i)
+}
+
+// Check what Glim touches: things in blocks, creatures and the pixie.
+fn contacts() {
+    // the block under his middle
+    var i = block_at(hx + 8, hy + 8)
+    if things[i] != 0 && map[i] == 0 {
+        take(i)
+    }
+    for a in actors {
+        if a.kind >= MOTH && a.kind <= SHOT {
+            if touches(a, hx, hy) {
+                ended = DIED
+            }
+        }
+    }
+    if actors[A_PIXIE].kind == PIXIE {
+        if touches(&actors[A_PIXIE], hx, hy) {
+            actors[A_PIXIE].kind = NONE
+            points(200)
+            sound(S_BELL)
+            pixies += 1
+            if pixies == 3 {
+                pixies = 0
+                if lives < 9 {
+                    lives += 1
+                }
+                hud |= H_REST
+                sound(S_LIFE)
+            }
+        }
+    }
+}
+
+// Copy Glim's position and pose to his actor, which is what gets drawn.
+fn show_glim() {
+    actors[A_GLIM].kind = HERO
+    actors[A_GLIM].x = hx
+    actors[A_GLIM].y = hy
+    var f = pose
+    if left {
+        f += LEFT
+    }
+    actors[A_GLIM].frame = f
+}
+
+// ============================================================================
+// The status lines
+// ============================================================================
+
+// Update the status lines. At most one part in each step, to keep steps short.
+fn draw_hud() {
+    if hud & H_SCORE != 0 {
+        print score at 1, 1 font runes digits 5 colour INK
+        hud &= H_REST
+        return
+    }
+    if hud & H_REST != 0 {
+        print lives at 24, 1 font runes digits 1 colour INK
+        print oil at 29, 1 font runes digits 1 colour INK
+        hud = 0
+        return
+    }
+    if count & 1 != 0 {
+        print time at 9, 1 font runes digits 4 colour INK
+    }
+}
+
+// Draw the status lines from scratch.
+fn hud_frame() {
+    fill($5800, 64, WHITE | BRIGHT)
+    unroll 8 as i {
+        fill(scr(0, i), 32, 0)
+        fill(scr(0, i + 8), 32, 0)
+    }
+    print "SCORE" at 1, 0 font runes colour CYAN
+    print "TIME" at 9, 0 font runes colour CYAN
+    print "LIVES" at 22, 0 font runes colour CYAN
+    print "OIL" at 28, 0 font runes colour CYAN
+    // scores and times are kept in tens, so they end in a fixed 0
+    print "0" at 6, 1 font runes colour INK
+    print "0" at 13, 1 font runes colour INK
+    if room == BONUS {
+        print "BONUS" at 16, 0 font runes colour YELLOW | BRIGHT
+        print "*" at 18, 1 font runes colour INK
+    } else {
+        print "ROOM" at 16, 0 font runes colour CYAN
+        print room + 1 at 17, 1 font runes digits 2 colour INK
+    }
+    print score at 1, 1 font runes digits 5 colour INK
+    print time at 9, 1 font runes digits 4 colour INK
+    hud = H_REST
+}
+
+// ============================================================================
+// Rooms
+// ============================================================================
+
+// Clear everything and build room r from its text.
+fn load_room(r: u8) {
+    fill(&map, 256, 0)
+    fill(&things, 256, 0)
+    // stone ceiling and floor
+    fill(&map, 16, STONE)
+    fill(&map + 192, 64, STONE)
+    fill(&actors, sizeof(Actor) * NACT, 0)
+    fill(&nests, sizeof(Nest) * 3, 0)
+    fill(&maws, sizeof(Maw) * 4, 0)
+    nrects = 0
+    grow_t = 0
+    for c in crumbs {
+        c.t = 0
+    }
+    // 15 letters a row, 11 rows; column 0 is the side wall
+    var s: u8* = &rooms + mul(15 * 11, r)
+    var i: u8 = 16
+    repeat 11 {
+        map[i] = STONE
+        i += 1
+        repeat 15 {
+            load_block(*s++, i)
+            i += 1
+        }
+    }
+}
+
+// Register a nest. Creatures head for the middle of the room first.
+fn add_nest(kind: Kind, x: u8, y: u8) {
+    for n in nests {
+        if n.on == 0 {
+            n.on = 1
+            n.kind = kind
+            n.x = x
+            n.y = y
+            n.t = 40
+            n.dx = 2
+            if x > 128 {
+                n.dx = -2
+            }
+            return
+        }
+    }
+}
+
+// Register a stone maw. dir is 1 for right, 2 for left.
+fn add_maw(dir: u8, x: u8, y: u8) {
+    for m in maws {
+        if m.dir == 0 {
+            m.dir = dir
+            m.x = x
+            m.y = y
+            return
+        }
+    }
+}
+
+// Create a spark. It hugs the floor below it, so it starts 4 pixels lower.
+fn add_spark(x: u8, y: u8, dir: u8, hand: u8) {
+    if y != FLOOR {
+        y += 4
+    }
+    if spawn(SPARK, x, y, 0) {
+        spare.dir = dir
+        spare.hand = hand
+    }
+}
+
+// Items by letter: a coin, b ring, c gem, d crown, f oil, n bell, s star, t hourglass
+table item_of: u8[32] = [
+    0, T_COIN, T_RING, T_GEM, T_CROWN, 0, T_FLASK, 0,
+    0, 0, 0, 0, 0, 0, T_BELL, 0,
+    0, 0, 0, T_STAR, T_GLASS, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0 ]
+
+// Turn one letter of a room into a block, a thing or a creature. rooms.bri lists the letters.
+fn load_block(c: u8, i: u8) {
+    var x: u8 = (i << 4) - 8
+    var y: u8 = i & $F0
+    match c {
+        '.' { }
+        '#' {
+            map[i] = STONE
+        }
+        'o' {
+            map[i] = BRICK
+        }
+        '@' {
+            hx = x
+            hy = y
+        }
+        'G' {
+            things[i] = T_SHUT
+            gate = i
+        }
+        'K' {
+            things[i] = T_KEY
+        }
+        '^' {
+            things[i] = T_FLAME
+        }
+        '>' {
+            map[i] = STONE
+            things[i] = T_MAWR
+            add_maw(1, x, y)
+        }
+        '<' {
+            map[i] = STONE
+            things[i] = T_MAWL
+            add_maw(2, x, y)
+        }
+        'm' {
+            spawn(MOTH, x, y, 3)
+        }
+        'w' {
+            spawn(MOTH, x, y, -3)
+        }
+        'r' {
+            spawn(CRAB, x, y, 1)
+        }
+        'x' {
+            spawn(TOAD, x, y, -1)
+        }
+        's' {
+            add_spark(x, y, D_RIGHT, 255)
+        }
+        'z' {
+            add_spark(x, y, D_LEFT, 1)
+        }
+        'i' {
+            things[i] = T_NEST
+            add_nest(IMP, x, y)
+        }
+        'j' {
+            things[i] = T_NEST
+            add_nest(HUNTER, x, y)
+        }
+        else {
+            // an item: a letter from "item_of"; a capital hides it in a brick
+            var t = item_of[c & 31]
+            if c < 'a' {
+                t |= HIDDEN
+                map[i] = BRICK
+            }
+            things[i] = t
+        }
+    }
+}
+
+// Build the whole picture, block by block, then show it.
+fn paint_room() {
+    fill($5800, 768, 0)
+    fill(&clean, 5632, 0)
+    fill(&acol, 768, INK)
+    var c = themes[theme][2]
+    var y: u8 = 0
+    var a: u8* = &acol + 64
+    // side walls first: the tile is 16 wide, and the blocks cover its inner half
+    repeat 11 {
+        draw tile[T_WALL] at 0, y set to clean
+        draw tile[T_WALL] at 240, y set to clean
+        unroll 2 {
+            *a = c
+            a += 31
+            *a = c
+            a += 1
+        }
+        y += 16
+    }
+    var i: u8 = 16
+    repeat 11 {
+        i += 1
+        repeat 15 {
+            draw_block(i)
+            i += 1
+        }
+    }
+    // everything is copied at once, so forget the single rectangles
+    nrects = 0
+    show_all()
+}
+
+// Copy the whole room to the screen.
+fn show_all() {
+    copy(&work, &clean, 5632)
+    var s: u8* = &work
+    var y: u8 = 16
+    repeat 176 {
+        copy(scr(0, y), s, 32)
+        s += 32
+        y += 1
+    }
+    copy($5840, &acol + 64, 704)
+}
+
+// Wait n frames.
+fn pause_frames(n: u8) {
+    repeat n {
+        wait frame
+    }
+}
+
+// Show a message in the middle of the room.
+fn banner(s: u8*, col: u8) {
+    print s at col, 12 font runes colour YELLOW | BRIGHT | paper(BLUE)
+}
+
+// Column that centres a string.
+fn center(s: u8*) -> u8 {
+    var n: u8 = 0
+    while *s++ != 0 {
+        n += 1
+    }
+    return (32 - n) >> 1
+}
+
+// Play one room. ended says how it went.
+fn play_room() {
+    load_room(room)
+    theme = room & 3
+    if room == BONUS {
+        theme = 4
+    }
+    // face the middle; keys still held from before do not count
+    left = hx > 128
+    jump = 0
+    jump_held = 1
+    cast_held = 1
+    pause = 0
+    pose = 0
+    ended = 0
+    count = 0
+    time = TIME
+    if room == BONUS {
+        time = BONUS_TIME
+    }
+    starry = 0
+    paint_room()
+    hud_frame()
+    show_glim()
+    render()
+    show()
+    var nm: u8* = names[room]
+    banner(nm, center(nm))
+    pause_frames(70)
+  
+    mark(6, 4, 80, 8 + CHANGED)
+    mark(10, 4, 80, 8 + CHANGED)
+    mark(14, 4, 80, 8 + CHANGED)
+    mark(18, 4, 80, 8 + CHANGED)
+    mark(22, 4, 80, 8 + CHANGED)
+    ticks = 0
+    while ended == 0 {
+        count += 1
+        read_keys()
+        if key(H) {
+            hold()
+        }
+        if key(T) {
+            ended = DIED
+        }
+        // brick animations
+        if grow_t {
+            grow_t -= 1
+            draw_block(grow_at)
+        }
+        for c in crumbs {
+            if c.t {
+                c.t -= 1
+                draw_block(c.i)
+            }
+        }
+        conjure()
+        throw_flame()
+        move_glim()
+        run_nests()
+        move_actors()
+        burn()
+        contacts()
+        // the clock runs every second step
+        if count & 1 != 0 {
+            time -= 1
+            if time == 0 {
+                ended = DIED
+            }
+        }
+        if time < 100 && count & 15 == 0 {
+            sound(S_LOW)
+        }
+        show_glim()
+        // draw out of sight, wait, then show
+        render()
+        draw_hud()
+        sync()
+        show()
+    }
+}
+
+// Freeze the game until H is pressed again.
+fn hold() {
+    while key(H) { }
+    while !key(H) {
+        wait frame
+    }
+    while key(H) { }
+}
+
+// Glim goes up in smoke while everything else stands still.
+fn lose_life() {
+    if time == 0 {
+        banner("TIME UP", 12)
+    }
+    kill(&actors[A_GLIM])
+    sound(S_DIE)
+    repeat 24 {
+        count += 1
+        if actors[A_GLIM].kind {
+            move_puff(&actors[A_GLIM])
+        }
+        render()
+        sync()
+        show()
+    }
+}
+
+// Glim has gone through the gate: turn the time left into score.
+fn leave_room() {
+    actors[A_GLIM].kind = NONE
+    render()
+    show()
+    sound(S_LEAVE)
+    pause_frames(40)
+    // what is left of the time becomes score, 100 points a frame
+    while time != 0 {
+        var n: u16 = 10
+        if time < n {
+            n = time
+        }
+        time -= n
+        score += n
+        print score at 1, 1 font runes digits 5 colour INK
+        print time at 9, 1 font runes digits 4 colour INK
+        if time & 16 == 0 {
+            sound(S_COIN)
+        }
+        wait frame
+    }
+    pause_frames(20)
+}
+
+// ============================================================================
+// Title, ending and the game
+// ============================================================================
+
+// Show which controls are chosen; the choice flashes.
+fn show_keys() {
+    var a: u8 = WHITE
+    var b: u8 = WHITE
+    if joy {
+        b = YELLOW | BRIGHT | FLASH
+    } else {
+        a = YELLOW | BRIGHT | FLASH
+    }
+    print "1 KEYBOARD" at 4, 14 font runes colour a
+    print "2 KEMPSTON" at 18, 14 font runes colour b
+}
+
+// The title screen. Returns the room to start in. It is a room like any other, so the creatures move about under the logo.
+fn title() -> u8 {
+    room = TITLE
+    theme = 3
+    load_room(TITLE)
+    paint_room()
+    fill($5800, 64, WHITE)
+    unroll 8 as i {
+        fill(scr(0, i), 32, 0)
+        fill(scr(0, i + 8), 32, 0)
+    }
+    print "BEST" at 11, 0 font runes colour CYAN
+    print best at 16, 0 font runes digits 5 colour INK
+    print "0" at 21, 0 font runes colour INK
+    show_keys()
+    print "OP MOVE  Q JUMP  A DUCK" at 4, 16 font runes colour CYAN
+    print "M CONJURE  V FLAME  H HOLD" at 3, 17 font runes colour CYAN
+    if reached {
+        print "0 START" at 3, 19 font runes colour INK
+        print "C CONTINUE FROM" at 12, 19 font runes colour YELLOW | BRIGHT
+        print reached + 1 at 28, 19 font runes digits 2 colour YELLOW | BRIGHT
+    } else {
+        print "PRESS 0 TO START" at 8, 19 font runes colour INK
+    }
+    var first: u8 = 0
+    hx = 112
+    hy = FLOOR
+    left = 0
+    pose = 0
+    ended = 0
+    ticks = 0
+    // the first note comes next
+    song_at = 63
+    music = 1
+    count = 0
+    loop {
+        count += 1
+        // so that every game gets different drops
+        rnd()
+        if key(1) {
+            joy = 0
+            show_keys()
+        }
+        if key(2) {
+            joy = 1
+            show_keys()
+        }
+        if key(0) || key(ENTER) {
+            break
+        }
+        if reached != 0 && key(C) {
+            first = reached
+            break
+        }
+        if joy {
+            if in(31) & 16 != 0 {
+                break
+            }
+        }
+        // Glim walks about under the logo
+        if left {
+            hx -= 2
+            if hx < 100 {
+                left = 0
+            }
+        } else {
+            hx += 2
+            if hx > 200 {
+                left = 1
+            }
+        }
+        match (count >> 1) & 3 {
+            1 {
+                pose = 1
+            }
+            3 {
+                pose = 2
+            }
+            else {
+                pose = 0
+            }
+        }
+        show_glim()
+        move_actors()
+        render()
+        sync()
+        show()
+    }
+    music = 0
+    return first
+}
+
+// The last screen, after all rooms.
+fn ending() {
+    cls(INK)
+    theme = 3
+    // only to clear everything
+    load_room(TITLE)
+    hx = 120
+    hy = 96
+    left = 0
+    pose = 5
+    fill(&clean, 5632, 0)
+    fill(&acol, 768, INK)
+    fill(&actors, sizeof(Actor) * NACT, 0)
+    nrects = 0
+    copy(&work, &clean, 5632)
+    show_glim()
+    render()
+    show()
+    print "THE DARK LAMP BURNS AGAIN" at 3, 5 font runes colour YELLOW | BRIGHT
+    print "AND THE TOWER REMEMBERS THE DAY" at 0, 7 font runes colour CYAN | BRIGHT
+    print "BUT ALL FLAMES MUST BE TENDED" at 1, 18 font runes colour MAGENTA | BRIGHT
+    print "PRESS 0" at 12, 21 font runes colour INK
+    music = 1
+    while !key(0) { }
+    music = 0
+}
+
+// On to the next room of the tower. After the last one comes the ending, and then the first again.
+fn climb() {
+    if next_room == ROOMS {
+        ending()
+        next_room = 0
+    }
+    room = next_room
+    next_room += 1
+    if room > reached {
+        reached = room
+    }
+}
+
+// One game, from room "first" until the lives run out.
+fn game(first: u8) {
+    sound(S_START)
+    lives = 5
+    score = 0
+    oil = 1
+    pixies = 0
+    room = first
+    next_room = first + 1
+    loop {
+        play_room()
+        if ended == GOT_OUT {
+            leave_room()
+            if starry {
+                room = BONUS
+            } else {
+                climb()
+            }
+        } else {
+            lose_life()
+            // the bonus room is a gift: dying there costs no life, but there is only one try
+            if room == BONUS {
+                banner("BONUS OVER", 11)
+                pause_frames(75)
+                climb()
+            } else {
+                lives -= 1
+                if lives == 0 {
+                    break
+                }
+            }
+        }
+    }
+    banner("GAME OVER", 11)
+    sound(S_OVER)
+    pause_frames(100)
+    if score > best {
+        best = score
+    }
+}
+
+// Title and game, forever.
+fn main() {
+    border BLACK
+    loop {
+        var first = title()
+        game(first)
+    }
+}
