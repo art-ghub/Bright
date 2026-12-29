@@ -7,7 +7,9 @@
 #ifdef __APPLE__
 #include <mach-o/dyld.h>
 #elif defined(_WIN32)
-#include <windows.h>
+// windows.h has names that are taken here
+extern "C" __declspec(dllimport) unsigned long __stdcall GetModuleFileNameW(void*, wchar_t*, unsigned long);
+extern "C" __declspec(dllimport) int __stdcall SetConsoleOutputCP(unsigned);
 #endif
 namespace fs = std::filesystem;
 
@@ -125,6 +127,9 @@ static int build(const string& path, string base, const string& target, const ve
 }
 
 int main(int argc, char** argv) {
+#ifdef _WIN32
+    SetConsoleOutputCP(65001); // names of files are UTF-8 everywhere, see windows.manifest
+#endif
     find_prelude(argv[0]);
     vector<string> files;
     string target, base;
@@ -160,7 +165,7 @@ int main(int argc, char** argv) {
         std::cout << USAGE;
         return 2;
     }
-    const string& path = files[0];
+    const string path = fs::path(files[0]).generic_string(); // with / on Windows too
     if (base.empty()) base = fs::path(path).replace_extension().string();
     vector<string> targets;
     if (target != "all") return build(path, base, target, sets, flags, targets);

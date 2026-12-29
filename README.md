@@ -32,6 +32,8 @@ All options: `build/bright`
 
 This builds the compiler and packs it into an extension, `build/bright-VERSION-PLATFORM.vsix`. Install it with "Install from VSIX..." in the menu of the Extensions panel, or with `code --install-extension FILE`. It has projects, buttons to build, run, debug and clean, navigation, and local variables while debugging with DeZog: see `vscode/README.md`. It runs on the platform it was built on. `-DCMAKE_OSX_ARCHITECTURES=x86_64` makes one for Intel Macs.
 
+The Windows version can also be built on Linux: see `cmake/mingw.cmake`.
+
 To work on the extension itself, link it instead: `ln -s "$PWD/vscode" ~/.vscode/extensions/bazarkin.bright-dev`. Then it runs the compiler in `build/`.
 
 ## Source
@@ -53,6 +55,10 @@ The search compiles each function thousands of times, so `codegen` has to stay f
 The same source gives the same program on every computer.
 
 Tests: `tests/README.md`
+
+## Releases
+
+Set `version` in `vscode/package.json`, commit, and push a tag with the same number: `git tag v0.1.0 && git push origin v0.1.0`. `.github/workflows/release.yml` builds and tests the Mac and Windows versions, checks that all make the same programs, and leaves a draft of the release on GitHub.
 
 ## License
 

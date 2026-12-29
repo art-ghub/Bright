@@ -1,6 +1,7 @@
 // Basic things that every part of the compiler uses: names, numbers, errors, places for values.
 #pragma once
 #include <cmath>
+#include <bit>
 #include <cstdint>
 #include <cstring>
 #include <functional>

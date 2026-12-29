@@ -448,7 +448,7 @@ void FnGen::assign8(Node* l, Op op, Node* r) {
     string one; // the instruction for changing a single bit
     if (k && (op == Op::OR || op == Op::AND)) {
         int64_t b = op == Op::OR ? k.trunc() : 255 - k.trunc();
-        if (b > 0 && b < 256 && !(b & (b - 1))) one = cat(op == Op::OR ? "set " : "res ", __builtin_ctzll(b), ",");
+        if (b > 0 && b < 256 && !(b & (b - 1))) one = cat(op == Op::OR ? "set " : "res ", std::countr_zero(uint64_t(b)), ",");
     }
     if (reg != NOLOC && !is_half(reg)) {
         if (!one.empty()) return emit(one + nm(reg));

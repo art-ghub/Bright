@@ -27,7 +27,7 @@ static Op negate(Op o) {
     }
 }
 static Op swapped_(Op o) { return o == Op::LT ? Op::GT : o == Op::GT ? Op::LT : o == Op::LE ? Op::GE : o == Op::GE ? Op::LE : o; }
-static int log2_(int64_t k) { return 63 - __builtin_clzll(uint64_t(k)); }
+static int log2_(int64_t k) { return std::bit_width(uint64_t(k)) - 1; }
 static bool power(int64_t k) { return k > 0 && !(k & (k - 1)); }
 
 // ---------------------------------------------------------------- plumbing

@@ -1,0 +1,99 @@
+# A tag like v0.1.0 builds everything and makes a draft of the release.
+# "Run workflow" on the Actions page does the same without a release: the files are at the bottom of the run.
+name: release
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build for Apple silicon and Intel
+        run: |
+          mkdir out
+          for arch in arm64 x86_64; do
+            cmake -B build/$arch -DCMAKE_OSX_ARCHITECTURES=$arch
+            cmake --build build/$arch -j4 --target vsix
+            cp build/$arch/*.vsix out/
+          done
+      - name: Test
+        run: |
+          sh tests/sums.sh build/arm64/bright | tee sums-mac.txt
+          if arch -x86_64 /usr/bin/true; then sh tests/sums.sh build/x86_64/bright > intel.txt; diff intel.txt sums-mac.txt; fi
+      - name: Pack one program for both
+        run: |
+          mkdir pack && lipo -create build/arm64/bright build/x86_64/bright -output pack/bright
+          codesign --force --sign - pack/bright
+          cp LICENSE LANGUAGE.md pack/
+          version=$(sed -n 's/^ *"version": "\(.*\)",/\1/p' vscode/package.json)
+          tar czf out/bright-$version-macos.tar.gz -C pack bright LICENSE LANGUAGE.md
+      - uses: actions/upload-artifact@v7
+        with: { name: mac, path: out/, if-no-files-found: error }
+      - uses: actions/upload-artifact@v7
+        with: { name: sums-mac, path: sums-mac.txt }
+
+  windows:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build for Linux and run all tests
+        run: |
+          cmake -B build && cmake --build build -j4
+          pip install --break-system-packages z80 zx pillow
+          python3 tests/features.py
+          sh tests/sums.sh build/bright | tee sums-linux.txt
+      - name: Build for Windows
+        run: |
+          sudo apt-get update && sudo apt-get install -y g++-mingw-w64-x86-64-posix
+          cmake -B build/win -DCMAKE_TOOLCHAIN_FILE=cmake/mingw.cmake
+          cmake --build build/win -j4 --target vsix
+          mkdir out && cp build/win/*.vsix out/
+          version=$(sed -n 's/^ *"version": "\(.*\)",/\1/p' vscode/package.json)
+          zip -j out/bright-$version-windows.zip build/win/bright.exe LICENSE LANGUAGE.md
+      - uses: actions/upload-artifact@v7
+        with: { name: windows, path: out/, if-no-files-found: error }
+      - uses: actions/upload-artifact@v7
+        with: { name: sums-linux, path: sums-linux.txt }
+
+  windows-test:
+    needs: windows
+    runs-on: windows-latest
+    defaults:
+      run: { shell: bash }
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { name: windows, path: got }
+      - run: |
+          unzip -q got/*.zip -d program
+          sh tests/sums.sh program/bright.exe | tee sums-windows.txt
+      - uses: actions/upload-artifact@v7
+        with: { name: sums-windows, path: sums-windows.txt }
+
+  release:
+    needs: [mac, windows, windows-test]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with: { path: got }
+      - name: Every computer has to make the same programs
+        run: |
+          diff --strip-trailing-cr got/sums-linux/sums-linux.txt got/sums-mac/sums-mac.txt
+          diff --strip-trailing-cr got/sums-linux/sums-linux.txt got/sums-windows/sums-windows.txt
+      - name: Draft of the release
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          version=$(sed -n 's/^ *"version": "\(.*\)",/\1/p' vscode/package.json)
+          if [ "$TAG" != "v$version" ]; then echo "The tag is $TAG, but vscode/package.json says $version"; exit 1; fi
+          gh release create "$TAG" got/mac/* got/windows/* --draft --verify-tag --title "Bright $version" --notes-file .github/release.md

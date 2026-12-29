@@ -31,7 +31,7 @@ static bool read_file(const string& path, string& out) {
 static string text_file(string s) { return replace(replace(std::move(s), "\r\n", "\n"), "\r", "\n"); }
 static string beside(const string& file, const string& name) {
     size_t i = file.find_last_of('/');
-    return !name.empty() && name[0] == '/' ? name : (i == file.npos ? "" : file.substr(0, i + 1)) + name;
+    return std::filesystem::path(name).is_absolute() ? name : (i == file.npos ? "" : file.substr(0, i + 1)) + name;
 }
 
 Loc place_of(const Places& p, const Key& k) {
