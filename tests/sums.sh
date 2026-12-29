@@ -1,15 +1,17 @@
 #!/bin/sh
 # Checksums of all examples. They have to be the same on every computer: sh tests/sums.sh build/bright
 set -e
+P=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 T=$(mktemp -d)
-D="$T/a folder, папка"
-mkdir "$D"
-cp examples/*.bri examples/Glim/*.bri "$D"
+D="a folder, папка"
+mkdir "$T/$D"
+cp examples/*.bri examples/Glim/*.bri "$T/$D"
+cd "$T"
 for f in banks double128 fonts48 ship48 glim; do
-    "$1" "$D/$f.bri" --target all --sna > "$T/log" || { cat "$T/log" >&2; exit 1; }
+    "$P" "$D/$f.bri" --target all --sna > log || { cat log >&2; exit 1; }
 done
-cd "$D"
+sum() { if command -v sha256sum > /dev/null; then sha256sum; else shasum -a 256; fi | cut -d' ' -f1; }
 for f in banks banks-scorpion256 banks-pentagon512 banks-pentagon1024 double128 fonts48 ship48 glim; do
-    for x in asm z80; do echo "$(cksum < "$f.$x") $f.$x"; done
+    for x in asm z80; do echo "$(sum < "$D/$f.$x") $f.$x"; done
 done
-rm -r "$T"
+cd / && rm -r "$T"

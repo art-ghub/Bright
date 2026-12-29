@@ -23,7 +23,7 @@ jobs:
           done
       - name: Test
         run: |
-          sh tests/sums.sh build/arm64/bright | tee sums-mac.txt
+          sh tests/sums.sh build/arm64/bright > sums-mac.txt && cat sums-mac.txt
           if arch -x86_64 /usr/bin/true; then sh tests/sums.sh build/x86_64/bright > intel.txt; diff intel.txt sums-mac.txt; fi
       - name: Pack one program for both
         run: |
@@ -46,7 +46,7 @@ jobs:
           cmake -B build && cmake --build build -j4
           pip install --break-system-packages z80 zx pillow
           python3 tests/features.py
-          sh tests/sums.sh build/bright | tee sums-linux.txt
+          sh tests/sums.sh build/bright > sums-linux.txt && cat sums-linux.txt
       - name: Build for Windows
         run: |
           sudo apt-get update && sudo apt-get install -y g++-mingw-w64-x86-64-posix
@@ -69,9 +69,9 @@ jobs:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with: { name: windows, path: got }
-      - run: |
-          unzip -q got/*.zip -d program
-          sh tests/sums.sh program/bright.exe | tee sums-windows.txt
+      - shell: pwsh
+        run: Expand-Archive (Get-Item got/*.zip) -DestinationPath program
+      - run: sh tests/sums.sh program/bright.exe > sums-windows.txt && cat sums-windows.txt
       - uses: actions/upload-artifact@v7
         with: { name: sums-windows, path: sums-windows.txt }
 
