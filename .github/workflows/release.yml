@@ -37,11 +37,11 @@ jobs:
       - uses: actions/upload-artifact@v7
         with: { name: sums-mac, path: sums-mac.txt }
 
-  windows:
+  linux:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
-      - name: Build for Linux and run all tests
+      - name: Build and run all tests
         run: | # static, so that it runs on older systems too
           cmake -B build -DCMAKE_EXE_LINKER_FLAGS=-static && cmake --build build -j4 --target vsix
           pip install --break-system-packages z80 zx pillow
@@ -56,7 +56,14 @@ jobs:
           sh examples/pack.sh build/bright out-linux/bright-$version-examples.zip
       - uses: actions/upload-artifact@v7
         with: { name: linux, path: out-linux/, if-no-files-found: error }
-      - name: Build for Windows
+      - uses: actions/upload-artifact@v7
+        with: { name: sums-linux, path: sums-linux.txt }
+
+  windows: # built on Linux, tested on Windows
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build
         run: |
           sudo apt-get update && sudo apt-get install -y g++-mingw-w64-x86-64-posix
           cmake -B build/win -DCMAKE_TOOLCHAIN_FILE=cmake/mingw.cmake
@@ -66,8 +73,6 @@ jobs:
           zip -j out/bright-$version-windows.zip build/win/bright.exe LICENSE LANGUAGE.md
       - uses: actions/upload-artifact@v7
         with: { name: windows, path: out/, if-no-files-found: error }
-      - uses: actions/upload-artifact@v7
-        with: { name: sums-linux, path: sums-linux.txt }
 
   windows-test:
     needs: windows
@@ -85,7 +90,7 @@ jobs:
         with: { name: sums-windows, path: sums-windows.txt }
 
   release:
-    needs: [mac, windows, windows-test]
+    needs: [mac, linux, windows, windows-test]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
