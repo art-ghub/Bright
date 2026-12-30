@@ -226,7 +226,7 @@ void FnGen::statement(Node* s, const vector<Slot*>& inh) {
             return;
         case K::For: return s_for(s);
         case K::Each: return s_each(s);
-        case K::Break: case K::Continue: return emit("jr " + leaving(s->k == K::Continue, s->to));
+        case K::Break: case K::Continue: gap(); return emit("jr " + leaving(s->k == K::Continue, s->to));
         case K::Return: return s_return(s);
         case K::Give: return s_give(s);
         case K::Critical: return masked([&] { block(s->body, inh); });
@@ -234,7 +234,9 @@ void FnGen::statement(Node* s, const vector<Slot*>& inh) {
         case K::Flip: return s_flip();
         case K::Stack: return s_stack(s, inh);
         case K::Push: return s_push(s);
+        case K::Exact: return s_exact(s, inh);
         case K::Wait:
+            if (s->a) return s_until(s);
             if (mode != Mode::MAIN) err("wait frame with interrupts off would hang forever");
             emit("halt");
             w = INF;
@@ -247,6 +249,38 @@ void FnGen::statement(Node* s, const vector<Slot*>& inh) {
         case K::Print: return s_print(s);
         default: err(string("cannot use ") + KIND[int(s->k)] + " here");
     }
+}
+
+/** A note for timing.cpp */
+void FnGen::mark(const string& what) {
+    if (!C.timed) return;
+    sources->push_back({file ? file : C.cur, line, nullptr, nullptr});
+    out.push_back({'c', sym(MARK + what), nullptr, &sources->back()});
+}
+
+/** exact N { }: the time is measured, and waiting added, when the instructions are final */
+void FnGen::s_exact(Node* s, const vector<Slot*>& inh) {
+    int64_t n = number(s->a, "the time of an exact block");
+    if (n < 1) err("an exact block takes at least 1T");
+    int ln = s->line;
+    mark("begin");
+    exacting++, depth++;
+    Cost c = measured([&] { block(s->body, inh); });
+    exacting--, depth--;
+    line = ln;
+    mark(cat("end ", n));
+    w += double(n);
+    e += c.second; // the search still looks for the quickest code, which leaves the most room
+}
+
+/** wait until N: go on N T-states after the interrupt that ended "wait frame" */
+void FnGen::s_until(Node* s) {
+    int64_t n = number(s->a, "the time to wait until");
+    if (exacting) err("\"wait until\" has no place inside an exact block");
+    if (n < 1 || n >= C.machine->frame) err(cat("a frame of the ", C.machine->name, " has ", C.machine->frame, " T-states"));
+    mark(cat("until ", n));
+    w = INF;
+    if (why.empty()) why = cat("line ", line, ": wait until");
 }
 
 /** Names that the function assigns to after their declaration */
@@ -336,6 +370,7 @@ void FnGen::copy(Node* e) {
 }
 
 void FnGen::ldir(const Val& k) {
+    if (k && k.truth()) mark(cat("ldir ", k.trunc()));
     emit("ldir", 0);
     bool known = k && k.truth();
     w += known ? 21 * double(k.trunc()) : INF;
@@ -360,6 +395,7 @@ void FnGen::guard(const Node* l, const Node* r, Op op) {
 void FnGen::s_assign(Node* s) {
     Node *l = s->a, *r = s->b;
     Op op = s->op;
+    if (l->k == K::Name && l->n == S_sp && instack && op == Op::NO && !find(l->n) && !C.globals.get(l->n)) return point_stack(r);
     if (l->k == K::Field) {
         const Type* t = typeof_(l->a);
         if (t && t->k == Type::BITS) return assign_bit(l, op, r);
@@ -625,7 +661,9 @@ void FnGen::s_if(Node* s) {
         return;
     }
     string els = lab(), end = lab();
-    if (t->n && ((*t)[0]->k == K::Break || (*t)[0]->k == K::Continue)) { // one jump does it
+    static List nothing;
+    if (exacting && !f) f = &nothing; // both ways need a place to wait
+    if (!exacting && t->n && ((*t)[0]->k == K::Break || (*t)[0]->k == K::Continue)) { // one jump does it
         Node* b = (*t)[0];
         line = b->line;
         cond(s->a, leaving(b->k == K::Continue, b->to), true);
@@ -645,15 +683,16 @@ void FnGen::s_if(Node* s) {
     bound = keep;
     if (f) {
         if (!(t->n && leaves((*t)[t->n - 1]))) {
+            gap();
             raw("jr " + end);
             a.first += 12;
             a.second += 12;
         }
         b = measured([&] {
-            place(els);
+            meet(els);
             block(f);
         });
-        place(end);
+        meet(end);
     } else place(els);
     bound = keep;
     w += std::max(a.first, b.first);
@@ -713,7 +752,7 @@ void FnGen::s_match(Node* s) {
             if (!runs.empty() && runs.back().last == k - 1 && runs.back().label == l) runs.back().last = k;
             else runs.push_back({k, k, l});
         }
-    if (n >= 8 && (!ranges || runs.size() >= 6) && span <= 2 * n + 4 && span <= 128 && free(HL)) {
+    if (!exacting && n >= 8 && (!ranges || runs.size() >= 6) && span <= 2 * n + 4 && span <= 128 && free(HL)) {
         string t = lab();
         if (lo) emit("sub " + fmt(lo));
         em("cp " + fmt(span), "jr nc," + els, "add a,a", "add a,low(" + t + ")", "ld l,a", "adc a,high(" + t + ")", "sub l", "ld h,a", "ld a,(hl)", "inc hl", "ld h,(hl)", "ld l,a", "jp (hl)");
@@ -732,9 +771,9 @@ void FnGen::s_match(Node* s) {
             if (k > at) em("cp " + fmt(k), "jr c," + els);
             at = last + 1;
             if (at < 256) em("cp " + fmt(at), "jr c," + l);
-            else emit("jr " + l);
+            else gap(), emit("jr " + l);
         }
-        if (at < 256) emit("jr " + els);
+        if (at < 256) gap(), emit("jr " + els);
     } else {
         int less = 0; // so much has been taken off A
         for (auto& [k, l] : seen)
@@ -742,6 +781,7 @@ void FnGen::s_match(Node* s) {
                 em("dec a", "jr z," + l);
                 less = k;
             } else em(k != less ? "cp " + fmt((k - less) & 255) : "or a", "jr z," + l);
+        gap();
         emit("jr " + els);
     }
     Bound keep = bound;
@@ -751,10 +791,11 @@ void FnGen::s_match(Node* s) {
     for (int i = 0; i <= s->ncases; i++) {
         bool last = i == s->ncases;
         List* b = !last ? s->cases[i].body : s->other ? s->other : &nothing;
-        place(last ? els : labs[i]);
+        meet(last ? els : labs[i]);
         bound = keep;
         Cost c = measured([&] { block(b); });
         if (!last && !(b->n && leaves((*b)[b->n - 1]))) {
+            gap();
             raw("jr " + end);
             c.first += 12;
             c.second += 12;
@@ -762,7 +803,7 @@ void FnGen::s_match(Node* s) {
         worst = std::max(worst, c.first);
         costs.push_back(c.second);
     }
-    place(end);
+    meet(end);
     bound = keep;
     w += worst;
     e += sum(costs) / double(costs.size());
@@ -811,15 +852,16 @@ void FnGen::s_repeat(Node* s) {
     if (s->n) set(s->n, c);
     string top = lab(), cont = lab(), end = lab();
     place(top);
-    size_t mark = out.size();
+    if (k) mark(cat("loop ", k.trunc()));
+    size_t begin = out.size();
     auto extra = [&] {
         line = ln;
-        place(cont);
+        meet(cont);
         Loc l = c->loc;
         if (!big) {
             if (l == B) {
                 int size = 0;
-                for (size_t i = mark; i < out.size(); i++)
+                for (size_t i = begin; i < out.size(); i++)
                     if (out[i].k == 'i') size += out[i].in->size;
                 if (size < 124) emit("djnz " + top);
                 else em("dec b", "jp nz," + top);
@@ -864,9 +906,10 @@ void FnGen::s_for(Node* s) {
         emit("jr " + test);
     }
     place(top);
+    if (a && b) mark(cat("loop ", int64_t(n)));
     auto extra = [&] {
         line = ln;
-        place(cont);
+        meet(cont);
         if (big) assign16(v, Op::ADD, num(ln, st), T_u16);
         else assign8(v, Op::ADD, num(ln, st));
         place(test);
@@ -890,10 +933,11 @@ void FnGen::s_each(Node* s) {
     set(s->n, p);
     string top = lab(), cont = lab(), end = lab();
     place(top);
+    mark(cat("loop ", t->n));
     Node* v = name(ln, s->n);
     auto extra = [&] {
         line = ln;
-        place(cont);
+        meet(cont);
         assign16(v, Op::ADD, num(ln, C.sizeof_(t->el)), p->ty);
         if (c->loc == B) {
             emit("djnz " + top); // the assembler makes dec and jp of it if that is too far
@@ -919,12 +963,12 @@ string FnGen::leaving(bool cont, Sym to) {
             if (x.label == to) l = &x;
         if (!l) err("there is no loop with the label " + repr(*to) + " around this " + word);
     }
-    if (l->depth != depth) err(word + " would leave a critical, bank or stack block without undoing it");
+    if (l->depth != depth) err(word + " would leave a critical, bank, stack or exact block without undoing it");
     return cont ? l->cont : l->brk;
 }
 
 void FnGen::s_return(Node* s) {
-    if (depth) err("return would leave a critical, bank or stack block without undoing it");
+    if (depth) err("return would leave a critical, bank, stack or exact block without undoing it");
     if (!s->a != !fn->ret) err(*fn->n + " returns " + tname(fn->ret));
     directcall(s->a);
     if (s->a) {
@@ -1048,21 +1092,26 @@ void FnGen::s_stack(Node* s, const vector<Slot*>& inh) {
     memslots.emplace_back(l, 2);
     string save = cat("ld (", l, "),sp");
     masked([&] {
-        if (auto k = symconst(s->a)) em(save, "ld sp," + *k);
-        else {
-            Loc p = pair_of(s->a);
-            if (p == HL || is_idx(p)) em(save, cat("ld sp,", p));
-            else {
-                Hold h = tmp16({HL});
-                gen16(s->a, HL);
-                em(save, "ld sp,hl");
-            }
-        }
+        point_stack(s->a, save);
         instack = true;
         block(s->body, inh);
         instack = false;
         emit(cat("ld sp,(", l, ")"));
     });
+}
+
+/** ld sp,address */
+void FnGen::point_stack(Node* e, const string& save) {
+    auto go = [&](const string& i) {
+        if (!save.empty()) emit(save);
+        emit(i);
+    };
+    if (auto k = symconst(e)) return go("ld sp," + *k);
+    Loc p = pair_of(e);
+    if (p == HL || is_idx(p)) return go(cat("ld sp,", p));
+    Hold h = tmp16({HL});
+    gen16(e, HL);
+    go("ld sp,hl");
 }
 
 void FnGen::s_push(Node* s) {

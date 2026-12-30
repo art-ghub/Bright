@@ -47,8 +47,14 @@ void FnGen::emit(const string& i, int t) {
         t = p->t;
     }
     Line l{'i', nullptr, p};
-    if (!x->shadow && !out.empty() && out.back().in == I_exx && p->neutral) out.insert(out.end() - 1, l); // stay in the shadow set a little longer
-    else out.push_back(l);
+    int k = int(out.size()) - 1;
+    if (!x->shadow && p->neutral)
+        while (k >= 0 && out[k].k == 'c') k--;
+    if (!x->shadow && p->neutral && k >= 0 && out[k].in == I_exx) { // stay in the shadow set a little longer
+        out.erase(out.begin() + k);
+        out.push_back(l);
+        out.push_back({'i', nullptr, I_exx});
+    } else out.push_back(l);
     w += t;
     e += t;
     if (!x->call) clob |= x->writes;
@@ -127,7 +133,11 @@ Entity FnGen::lookup(Sym n, int ln) const {
     Entity x;
     x.k = Entity::DECL;
     x.d = C.globals.get(n);
-    if (!x.d) err("unknown name " + repr(*n), ln);
+    if (x.d) return x;
+    const int64_t* v = C.constant(n);
+    if (!v) err("unknown name " + repr(*n), ln);
+    x.k = Entity::INT;
+    x.v = *v;
     return x;
 }
 
@@ -488,7 +498,7 @@ void FnGen::addk(Loc dst, int64_t k) {
         string l = lab();
         em(cat("ld a,", lo_of(dst)), "add a," + fmt(k), cat("ld ", lo_of(dst), ",a"), "jr nc," + l);
         emit("inc " + nm(hi_of(dst)));
-        return place(l);
+        return meet(l);
     }
     addk(dst, fmt(k & 0xFFFF));
 }
@@ -676,8 +686,9 @@ void FnGen::gen8(Node* e) {
 void FnGen::boolean(Node* e) {
     string end = lab(), f = lab();
     cond(e, f, false);
+    gap();
     em("ld a,1", "jr " + end);
-    place(f);
+    meet(f);
     emit("xor a");
     place(end);
 }
@@ -920,11 +931,14 @@ void FnGen::gen16_(Node* e, Loc dst) {
     if (is_struct(t)) err("structs are used field by field or through pointers");
     if (Loc p = pair_of(e); p != NOLOC) return move16(dst, p);
     if (is_idx(dst) || is_shadow(dst)) {
+        if (k == K::Call && !e->a && e->n == S_pop) return call16(e, dst);
         // only simple things are done in place; the rest is worked out in the main registers and copied
         if (k == K::Name || k == K::Index || k == K::Field) {
             auto s = static_(e);
             if (s && layout(k == K::Index ? e->a : e) != Layout::SPLIT) return emit(cat("ld ", dst, ",(", *s, ")"));
         }
+        if (dst == SHL && k == K::Bin && e->op == Op::ADD && pair_of(e->a) == dst)
+            if (Loc p = pair_of(e->b); is_shadow(p) && is_pair(p)) return emit(cat("add ", dst, ",", p));
         if (k == K::Bin && (e->op == Op::ADD || e->op == Op::SUB) && pair_of(e->a) == dst) {
             if (Val v = fold(e->b)) return addk(dst, e->op == Op::ADD ? v.round() : -v.round());
             if (e->op == Op::ADD && (is_idx(dst) || is_u8(typeof_(e->b)))) return add16(dst, e->b);
@@ -1080,8 +1094,8 @@ void FnGen::bin16(Node* e, Loc dst) {
             em("jr z," + l, cat("dec ", hi), cat("add a,", lo), cat("ld ", lo, ",a"));
             string l2 = lab();
             em("jr nc," + l2, cat("inc ", hi));
-            place(l2);
-            return place(l);
+            meet(l2);
+            return meet(l);
         }
         auto go = [&](Loc p) {
             if (dst == HL) em("or a", cat("sbc hl,", p));
@@ -1255,7 +1269,7 @@ void FnGen::cond(Node* e, const string& lbl, bool sense) {
         string s = lab();
         cond(e->a, s, !sense);
         cond(e->b, lbl, sense);
-        return place(s);
+        return meet(s);
     }
     if (e->k == K::Call && e->n == S_key) {
         Node* a = (*e->args)[0];
@@ -1431,7 +1445,7 @@ void FnGen::cmp16(Op op, const string& lo, const string& hi, const string& l2, c
     if (op == Op::EQ) {
         string s = lab();
         em("ld a," + lo, "cp " + l2, "jr nz," + s, "ld a," + hi, "cp " + h2, "jr z," + lbl);
-        return place(s);
+        return meet(s);
     }
     if (op == Op::NE) return em("ld a," + lo, "cp " + l2, "jr nz," + lbl, "ld a," + hi, "cp " + h2, "jr nz," + lbl);
     em("ld a," + lo, "sub " + l2, "ld a," + hi, "sbc a," + h2);

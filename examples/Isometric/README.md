@@ -2,12 +2,12 @@
 
 The rules of Knight Lore (Ultimate, 1984) written again in Bright, to see how the compiler compares with a program that was written in assembly by experts. It is a test, not a game to pass on: the code is new, but it needs the graphics, rooms and tunes of the original.
 
-    curl -LO https://raw.githubusercontent.com/mrcook/zx-spectrum-games/master/knight-lore/original/knightlore_v100rc7.lst.txt
-    python3 tools/extract.py knightlore_v100rc7.lst.txt     # writes data.bri
     ./build.sh                                              # writes iso.z80 and iso.tap
     pip install z80
     python3 tools/compare.py knightlore_v100rc7.lst.txt     # runs both side by side
     python3 tools/compare.py knightlore_v100rc7.lst.txt --speed
+
+The first time `build.sh` downloads a listing of the original from [mrcook/zx-spectrum-games](https://github.com/mrcook/zx-spectrum-games), and `tools/extract.py` makes `data.bri` from it. It needs curl and Python 3.
 
 `data.bri` and everything built from it are in `.gitignore`.
 

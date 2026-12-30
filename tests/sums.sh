@@ -7,11 +7,11 @@ D="a folder, папка"
 mkdir "$T/$D"
 cp examples/*.bri examples/Glim/*.bri "$T/$D"
 cd "$T"
-for f in banks double128 fonts48 ship48 glim; do
+for f in banks double128 fonts48 ship48 multicolour glim; do
     "$P" "$D/$f.bri" --target all --sna > log || { cat log >&2; exit 1; }
 done
 sum() { if command -v sha256sum > /dev/null; then sha256sum; else shasum -a 256; fi | cut -d' ' -f1; }
-for f in banks banks-scorpion256 banks-pentagon512 banks-pentagon1024 double128 fonts48 ship48 glim; do
+for f in banks banks-scorpion256 banks-pentagon512 banks-pentagon1024 double128 fonts48 ship48 multicolour multicolour-128 multicolour-pentagon128 glim; do
     for x in asm z80; do echo "$(sum < "$D/$f.$x") $f.$x"; done
 done
 cd / && rm -r "$T"

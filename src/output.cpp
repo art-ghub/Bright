@@ -9,7 +9,7 @@ static string absolute(const string& path) { return std::filesystem::absolute(pa
 
 /** The listing */
 string Compiler::asm_text() const {
-    string o = cat("; Bright output for ", file_name(path), ", sjasmplus syntax\n    DEVICE ZXSPECTRUM", machine->id, "\n\n");
+    string o = cat("; Bright output for ", file_name(path), ", sjasmplus syntax\n    DEVICE ZXSPECTRUM", machine->banks ? machine->banks * 16 : 48, "\n\n");
     for (auto& s : result.final) {
         o += "    ORG $" + hex(s.org) + (s.bank != FIXED ? cat(",", s.bank) : "") + "\n";
         for (auto& l : s.lines) {

@@ -115,8 +115,9 @@ Lines peephole(Lines out) {
         bool changed = false, dead = false;
         Strings eq; // what A is known to equal
         std::set<size_t> skip;
+        int exact = 0; // in an exact block branches must meet where there is a place to wait
         auto next = [&](size_t j) {
-            while (j < out.size() && out[j].k == 'c') j++;
+            while (j < out.size() && out[j].k == 'c' && (*out[j].t)[0] != MARK) j++;
             return j;
         };
         static const string none;
@@ -128,6 +129,10 @@ Lines peephole(Lines out) {
             if (skip.count(j)) continue;
             const Line& l = out[j];
             if (l.k == 'c' || l.k == 'd') {
+                if (l.k == 'c' && (*l.t)[0] == MARK) {
+                    eq.clear(); // waiting may be added here, which changes A
+                    exact += starts(*l.t, string(1, MARK) + "begin") - starts(*l.t, string(1, MARK) + "end");
+                }
                 r.push_back(l);
                 continue;
             }
@@ -158,7 +163,7 @@ Lines peephole(Lines out) {
                 continue;
             }
             string cond, to, c2, to2;
-            if (jump(t, cond, to) && simple_cond(cond)) {
+            if (!exact && jump(t, cond, to) && simple_cond(cond)) {
                 auto i = target.find(to);
                 const string& then = i == target.end() ? none : i->second;
                 if (then == "ret") {
@@ -273,7 +278,7 @@ Lines peephole(Lines out) {
     Lines res;
     Sym last = nullptr;
     for (Line l : out) {
-        if (l.k == 'c') {
+        if (l.k == 'c' && (*l.t)[0] != MARK) {
             if (l.t == last) {
                 if (l.src) { // the listing shows the line once, the debugger needs all of them
                     l.t = S_empty;
@@ -504,6 +509,7 @@ void Compiler::layout() {
     quick_save();
     for (auto& i : order) i->final = peephole(i->out);
     vector<InstP> line = in_line();
+    keep_times(line);
     if (opt.small) share_endings(line);
     for (auto& i : line) {
         string ps;
@@ -664,7 +670,7 @@ void Compiler::share_endings(const vector<InstP>& line) {
     for (int count = 1;; count++) {
         std::map<vector<string>, Group> groups; // by the instructions at the end, from every point before each way out of a function
         for (auto& i : line) {
-            if (i->bank != NOBANK || i->f->budget || i->mode == Mode::ISR) continue;
+            if (i->bank != NOBANK || i->f->budget || i->mode == Mode::ISR || i->timed) continue;
             Strings local;
             for (auto& l : i->final)
                 if (l.k == 'l') local.insert(*l.t);

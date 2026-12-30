@@ -16,7 +16,8 @@ namespace fs = std::filesystem;
 static const char* USAGE = R"(Bright compiler: .bri -> .asm, .map, .z80 and, for 48K, .tap
 
 usage: bright game.bri [options]
-    --target NAME      build for this machine: 48, 128, scorpion256, pentagon512 or pentagon1024.
+    --target NAME      build for this machine: 48, 128, pentagon128, scorpion256, pentagon512
+                       or pentagon1024.
                        The source must list it after "target".
     --target all       build for every machine the source lists
     --set NAME=VALUE   change a "const NAME" of the source; --set NAME is the same as NAME=1

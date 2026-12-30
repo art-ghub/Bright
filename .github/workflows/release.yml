@@ -1,4 +1,4 @@
-# A tag like v0.1.0 builds everything and makes a draft of the release.
+# A tag like v0.1.1 builds everything and makes a draft of the release.
 # "Run workflow" on the Actions page does the same without a release: the files are at the bottom of the run.
 name: release
 on:
@@ -42,11 +42,20 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Build for Linux and run all tests
-        run: |
-          cmake -B build && cmake --build build -j4
+        run: | # static, so that it runs on older systems too
+          cmake -B build -DCMAKE_EXE_LINKER_FLAGS=-static && cmake --build build -j4 --target vsix
           pip install --break-system-packages z80 zx pillow
           python3 tests/features.py
           sh tests/sums.sh build/bright > sums-linux.txt && cat sums-linux.txt
+      - name: Pack it, and the examples
+        run: |
+          mkdir pack out-linux && cp build/*.vsix out-linux/
+          cp build/bright LICENSE LANGUAGE.md pack/
+          version=$(sed -n 's/^ *"version": "\(.*\)",/\1/p' vscode/package.json)
+          tar czf out-linux/bright-$version-linux.tar.gz -C pack bright LICENSE LANGUAGE.md
+          sh examples/pack.sh build/bright out-linux/bright-$version-examples.zip
+      - uses: actions/upload-artifact@v7
+        with: { name: linux, path: out-linux/, if-no-files-found: error }
       - name: Build for Windows
         run: |
           sudo apt-get update && sudo apt-get install -y g++-mingw-w64-x86-64-posix
@@ -96,4 +105,7 @@ jobs:
         run: |
           version=$(sed -n 's/^ *"version": "\(.*\)",/\1/p' vscode/package.json)
           if [ "$TAG" != "v$version" ]; then echo "The tag is $TAG, but vscode/package.json says $version"; exit 1; fi
-          gh release create "$TAG" got/mac/* got/windows/* --draft --verify-tag --title "Bright $version" --notes-file .github/release.md
+          awk '/^## /{n++; if (n == 1) print $2 > "newest"; next} n == 1' WHATSNEW.md > notes.md
+          if [ "$(cat newest)" != "$version" ]; then echo "WHATSNEW.md begins with $(cat newest), not $version"; exit 1; fi
+          printf '\n---\n\n' >> notes.md && cat .github/release.md >> notes.md
+          gh release create "$TAG" got/mac/* got/windows/* got/linux/* --draft --verify-tag --title "Bright $version" --notes-file notes.md

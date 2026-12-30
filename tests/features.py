@@ -944,6 +944,7 @@ def z80_snapshot():
         assert f[8] | f[9] << 8 == c.stack
     for target, number, banks in (
         ("128", 4, 8),
+        ("pentagon128", 9, 8),
         ("scorpion256", 10, 16),
         ("pentagon512", 9, 32),
         ("pentagon1024", 9, 64),
@@ -1866,6 +1867,114 @@ def fonts_without_a_space():
     src = f'font f 8 by 8 {{\n{letters}\n}}\nfn main() {{ print "A B" at 0, 0 font f }}'
     e = go(src)
     assert [e.peek(0x4000 + i) for i in range(3)] == [255, 0, 0b10010010]
+
+
+def lines(src):
+    """Two spaces stand for a new line"""
+    return src.replace("  ", "\n")
+
+
+def between(e, frames=3):
+    """The T-states between writes to the border, and the time in its frame of each"""
+    m, times = e.m, []
+    m.set_output_callback(lambda port, v: times.append((e.frames, 69888 - m.ticks_to_stop)) if port & 255 == 254 else None)
+    e.run(frames)
+    return [(b[0] - a[0]) * 69888 + b[1] - a[1] for a, b in zip(times, times[1:])], times
+
+
+@test
+def exact_times():
+    """The time between "border 1" and "border 2" is 18T for the second one, and what is between them."""
+    body = """
+        var y: u8 = x
+        repeat 3 {
+            if y > 200 { v[1] = y } else if y & 1 == 0 { y += 5 }
+            for i in 0..20 step 4 { if v[i] != y { v[i] = y } }
+        }
+        if y > 2 && y < 90 || x == 255 { v[7] = 1 }
+        if (y == 7 || z > 300 || z == 5) && x != 60 { v[8] = u8(y > 5) }
+        match y { 5, 50, 100..110 { v[4] = 1 }  9 { v[4] = 3 } }
+        z += 1000
+        z += 100
+        match y { 1, 3 { v[0] = 9 }  4..90 { v[2] = y  v[3] = y }  else { } }
+        for e in v { *e += y }
+        copy(&v, &w, 7)
+        repeat 300 { y += 1 }
+        small()
+    """
+    for size in (1, 40):  # the second one needs long jumps
+        src = f"""var x: u8 = 0
+            var z: u16 = 0
+            var v: u8[24]
+            var w: u8[24]
+            var sum: u8 = 0
+            inline fn small() {{ if x == 7 {{ sum = 1 }} }}
+            fn main() {{ border 1
+                exact 60000 {{ {body.replace("y += 5", "y += 5" + "  sum = y  v[5] = sum" * size)} }}
+                border 2 }}"""
+        c = build(lines(src))
+        for x in (0, 1, 2, 3, 7, 60, 201, 255):
+            e = Emu(c)
+            e.m.memory[c.syms["_x"]] = x
+            assert between(e)[0] == [60000 + 18], (size, x, between(e)[0])
+    for n in (4, 7, 8, 9, 10, 11, 12, 13, 14, 15, 17, 18, 33, 34, 35, 36, 37, 38, 39, 40, 41, 45, 50, 100, 4097, 4099, 5000):
+        assert between(Emu(build(f"fn main() {{ border 1\n exact {n} {{ }}\n border 2 }}")))[0] == [n + 18], n
+    f = "fn f(n: u8) { exact 700 { if n > 3 { v = n } } }"  # a function with a known time can be called
+    e = Emu(build(f"var v: u8 = 9\n{f}\nfn main() {{ border 1\n exact 2000 {{ f(v)\n f(1) }}\n border 2 }}"))
+    assert between(e)[0] == [2018] and e.var("v") == 9
+    err("fn main() { exact 20 { repeat 5 { border 1 } } }", "more than 20")
+    err("fn main() { exact 20 { border 1 } }", "2T are too few to wait")
+    err("var v: u8 = 9\nfn main() { exact 900 { repeat v { border 1 } } }", "number of turns")
+    err("var v: u8 = 9\nfn main() { exact 900 { while v != 0 { v -= 1 } } }", "number of turns")
+    err("var v: u8 = 9\nfn main() { exact 900 { repeat 5 { if v == 0 { break } } } }", "end early")
+    err("var v: u8 = 9\nfn main() { loop { exact 900 { if v == 0 { break } } } }", "without undoing it")
+    err("var v: i8 = 9\nfn main() { exact 900 { v = i8(abs(v)) } }", "no place inside the expression")
+    err("var v: u8 = 9\nfn f() { v = 1\n if v > 2 { v = 7 } }\nfn main() { exact 900 { f() } }", "does not always take the same time")
+
+
+@test
+def waiting_for_the_beam():
+    body = "loop { wait frame  if n > 3 { n = 0 }  wait until 9000  border 2 }"
+    src = lines(f"var n: u8 = 0\ninterrupt fn i() {{ n += 1 }}\nfn main() {{ {body} }}")
+    err(src, "no place inside")
+    e = Emu(build(src.replace("if n > 3 { n = 0 }", "exact 500 { if n > 3 { n = 0 } }")))
+    gaps, times = between(e, 9)
+    # the emulator takes up to 3T to notice the interrupt, and 19T for it before the clock of the frame starts
+    assert len(times) >= 7 and all(abs(g - 69888) <= 3 for g in gaps[1:]), gaps
+    assert all(9000 + 18 - 22 <= t <= 9000 + 18 + 3 for _, t in times), times
+    err("fn main() { wait frame\n wait until 9000 }", "needs an interrupt fn")
+    err("var n: u8 = 0\ninterrupt fn i() { n += 1 }\nfn main() { wait until 9000 }", "wait frame")
+    err("var n: u8 = 0\ninterrupt fn i() { n += 1 }\nfn main() { wait frame\n loop { wait until 9000 } }", "several ways")
+    err("var n: u8 = 0\ninterrupt fn i() { n += 1 }\nfn main() { wait frame\n wait until 40 }", "already")
+    err("var n: u8 = 0\ninterrupt fn i() { if n > 1 { n = 0 } else { n += 1 } }\nfn main() { wait frame\n wait until 9000 }", "always takes the same time")
+    err("fn main() { wait frame\n wait until 90000 }", "T-states")
+    for target, line in (("48", 224), ("128", 228), ("pentagon128", 224), ("scorpion256", 224), ("pentagon512", 224)):
+        Compiler(f"target {target}\nconst A = LINE_T\nvar a: u8 = 0\nassert A == {line} && SCREEN_T > 14000 && FRAME_T > 69000\nfn main() {{ a = A\n print LINE_T at 1, 1 digits 3 }}", "t.bri").compile()
+
+
+@test
+def moving_the_stack():
+    """sp = address, all pairs with pop and push, and one line of the multicolour example in 224T."""
+    pairs = ["hl", "de", "bc", "shadow hl", "shadow de", "shadow bc", "ix", "iy"]
+    pop = "\n".join(f"var v{i}: u16 in {p} = pop()" for i, p in enumerate(pairs))
+    push = "\n".join(f"push v{i}" for i in reversed(range(8)))
+    src = f"""table a: u8[32] = |i| i * 7
+        table at: u8*[2] = [&a, &a + 16]
+        var to: u8[64]
+        interrupt fn frame() {{ }}
+        fn main() {{ stack &a {{ unroll 2 as y {{ exact 224 {{ sp = at[y]
+            {pop}
+            sp = &to + 16 + y * 32
+            {push} }} }} }} }}"""
+    c = build(src)
+    e = Emu(c)
+    e.run(1)
+    got = e.peek(c.syms["_to"], 64)
+    want = bytes(i * 7 & 255 for i in range(32))
+    assert got[:16] == want[:16] and got[32:48] == want[16:] and not any(got[16:32]), got.hex()
+    # adding pairs in the shadow set
+    e = go("var r: u16 = 0\nfn main() { var a: u16 in shadow hl = 5\n var b: u16 in shadow de = 1000\n repeat 7 { a += b }\n r = a }")
+    assert e.var("r", 2) == 7005
 
 
 if __name__ == "__main__":

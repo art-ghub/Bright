@@ -11,6 +11,7 @@ file(REMOVE_RECURSE ${STAGE})
 file(COPY ${ROOT}/vscode/ DESTINATION ${STAGE}/extension PATTERN .DS_Store EXCLUDE)
 file(COPY ${ROOT}/prelude.bri ${ROOT}/LANGUAGE.md DESTINATION ${STAGE}/extension)
 file(COPY ${COMPILER} DESTINATION ${STAGE}/extension/bin)
+configure_file(${ROOT}/WHATSNEW.md ${STAGE}/extension/CHANGELOG.md COPYONLY)
 configure_file(${ROOT}/LICENSE ${STAGE}/extension/LICENSE.txt COPYONLY)
 
 file(WRITE "${STAGE}/[Content_Types].xml" [[<?xml version="1.0" encoding="utf-8"?>
@@ -49,6 +50,7 @@ file(WRITE ${STAGE}/extension.vsixmanifest "<?xml version=\"1.0\" encoding=\"utf
   <Assets>
     <Asset Type=\"Microsoft.VisualStudio.Code.Manifest\" Path=\"extension/package.json\" Addressable=\"true\"/>
     <Asset Type=\"Microsoft.VisualStudio.Services.Content.Details\" Path=\"extension/README.md\" Addressable=\"true\"/>
+    <Asset Type=\"Microsoft.VisualStudio.Services.Content.Changelog\" Path=\"extension/CHANGELOG.md\" Addressable=\"true\"/>
     <Asset Type=\"Microsoft.VisualStudio.Services.Content.License\" Path=\"extension/LICENSE.txt\" Addressable=\"true\"/>
     <Asset Type=\"Microsoft.VisualStudio.Services.Icons.Default\" Path=\"extension/icon.png\" Addressable=\"true\"/>
   </Assets>

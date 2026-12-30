@@ -4,7 +4,7 @@ const fs = require("fs")
 const path = require("path")
 const vscode = require("vscode")
 
-const MACHINES = { 48: "Spectrum 48K", 128: "Spectrum 128K", scorpion256: "Scorpion 256K", pentagon512: "Pentagon 512K", pentagon1024: "Pentagon 1024K" }
+const MACHINES = { 48: "Spectrum 48K", 128: "Spectrum 128K", pentagon128: "Pentagon 128K", scorpion256: "Scorpion 256K", pentagon512: "Pentagon 512K", pentagon1024: "Pentagon 1024K" }
 const LOADS = ["48", "128"] // what DeZog can load; for others the emulator opens the file
 const OUTPUT = [".asm", ".z80", ".tap", ".sna", ".sld", ".dbg", ".map"]
 const DEZOG = "maziac.dezog"

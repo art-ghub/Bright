@@ -298,14 +298,27 @@ draw cube at 10, 20 mask to work
 
 ### Stack blits
 
-Stack blits use `push` and `pop`. The block saves `sp` and turns interrupts off and on again.
+`push` and `pop` are the fastest way to write and read memory: 11T and 10T for two bytes. A `stack` block points `sp` at an address of your choice, and turns interrupts off. At its end it puts both back. `push` and `pop()` work only inside such a block.
 
 ```
 stack $5800 { repeat 192 { unroll 16 { push w } } }
 stack &tiles { var w = pop() ... }
 ```
 
-Calls are rejected inside a `stack` block.
+- `pop()` reads upwards from the address. `push` writes downwards: the first one fills the two bytes below it. So begin at the end of what you want to fill.
+- `sp = address` moves the pointer in the middle of a block, to read in one place and write in another.
+- Up to 8 pairs can be on the way at once: `hl`, `de`, `bc`, the same three with `shadow`, `ix` and `iy`. The last two take 4T more.
+- Calls are rejected inside, because the return address would end up in your data.
+
+```
+stack &from {                               // copies 4 bytes
+    var a: u16 in ix = pop()
+    var b: u16 in shadow hl = pop()
+    sp = &to + 4
+    push b
+    push a
+}
+```
 
 ### Text and fonts
 
@@ -371,6 +384,41 @@ Declaring an `interrupt fn` sets up IM 2, its vector table and the handler. The 
 - Changing a variable that the interrupt also writes, such as `score += 1`, is an error outside `critical`. Changes made through pointers are not checked.
 - `wait frame` where interrupts are off is an error, because it would hang.
 
+## Exact times
+
+```
+exact 224 { ... }             // takes 224T, whichever way the code goes
+wait until 14107              // goes on 14107T after the interrupt that ended "wait frame"
+```
+
+The compiler measures the finished code. Where branches meet, it makes the quicker one wait, so an `if` takes the same time whether its condition holds or not. What is left it adds at the end of the block. If the code takes longer than you said, that is an error that tells by how much.
+
+This is what effects need that race the electron beam, such as new colours on every scan line:
+
+```
+wait frame
+stack attr(24, 0) {
+    wait until SCREEN_T - 228
+    unroll 192 as y { exact LINE_T { ... } }
+}
+```
+
+| Constant | T-states | 48K | 128K | Scorpion | Pentagon |
+|---|---|---|---|---|---|
+| `FRAME_T` | in a frame | 69888 | 70908 | 69888 | 71680 |
+| `LINE_T` | in a scan line | 224 | 228 | 224 | 224 |
+| `SCREEN_T` | from the interrupt until the ULA reads the first byte of the picture | 14335 | 14361 | 14335 | 17988 |
+
+- Inside there can be anything that takes a known time: conditions, `match`, loops with a constant count, `copy` and `fill` with a constant count, other `exact` blocks, `asm` without loops. A loop with a variable count, `while`, or leaving a loop with `break` is an error.
+- A function can be called if it always takes the same time. Put its body into `exact` to be sure.
+- `abs()` and `distance()` of values that are not constant take different times and cannot be evened out. Use a table.
+- Waiting needs at least 4T, and 5T or 6T are not possible either. It changes only `a` and the flags.
+- `wait until` belongs after a `wait frame` in the same function and the same loop. Everything between the two has to take a known time, and so does the `interrupt fn`. `halt` notices the interrupt up to 3T late, so everything can be that much later in some frames.
+- An interrupt in the middle of an `exact` block adds its own time.
+- The time is right for fast memory. While the ULA draws the 192 lines it slows down reading and writing from `$4000` to `$7FFF`, and odd banks of the 128K. It leaves the last 96T of each line alone (100T on the 128K), so do it then. The Scorpion and the Pentagon never slow down.
+
+`examples/multicolour.bri` uses all of this.
+
 ## Machines and build options
 
 ```
@@ -381,6 +429,7 @@ target 128, scorpion256          // the machines this program is for; the first 
 |---|---|---|
 | `48` (also without a target line) | none | `.z80`, `.tap` |
 | `128` | 0 to 7 | `.z80` |
+| `pentagon128` | 0 to 7 | `.z80` |
 | `scorpion256` | 0 to 15 | `.z80` |
 | `pentagon512` | 0 to 31 | `.z80` |
 | `pentagon1024` | 0 to 63 | `.z80` |
@@ -393,7 +442,7 @@ target 128, scorpion256          // the machines this program is for; the first 
     bright game.bri --sna                   # game.sna too, for tools that want the memory without packing
     bright game.bri --sld                   # game.sld and game.dbg too, for a debugger: see "Debugging in VS Code"
 
-`BANKS` (0, 8, 16, 32 or 64) and `MACHINE` (`SPECTRUM48`, `SPECTRUM128`, `SCORPION256`, `PENTAGON512` or `PENTAGON1024`) are constants. An `if` on them inside a function costs nothing: only the branch that applies is compiled. For declarations there is `when`:
+`BANKS` (0, 8, 16, 32 or 64) and `MACHINE` (`SPECTRUM48`, `SPECTRUM128`, `PENTAGON128`, `SCORPION256`, `PENTAGON512` or `PENTAGON1024`) are constants. An `if` on them inside a function costs nothing: only the branch that applies is compiled. For declarations there is `when`:
 
 ```
 when BANKS > 8 {
@@ -403,11 +452,12 @@ when BANKS > 8 {
 }
 ```
 
+- `128` is the Sinclair 128K and the +2. A Pentagon 128K runs such programs too, because it pages the same way. It needs a build of its own, `pentagon128`, only if the program uses `exact`, `wait until` or the constants for timing, or a budget that has to match a frame.
 - `when` takes constants declared outside it. `else when` works. Inside can be anything except `target`, also `import` and `memory`.
 - The part that is not chosen must still be correct syntax, but its files are not opened and its banks need not exist.
 - 48K and 128K programs have different layouts (see [Memory map](#memory-map)), so a program for both needs two `memory` blocks, each in a `when`, if it has any.
 - A program for more than 128K checks at the start that the memory is there. If not, it prints, for example, NEEDS A SCORPION 256K and stops.
-- On the Pentagons bit 6 of port `$7FFD` adds 8 to the bank and bit 7 adds 16. On the 1024K bit 5 adds 32; the program clears port `$EFF7` first to allow that. The pages of the `.z80` file are numbered the same way.
+- On the Pentagons with more than 128K bit 6 of port `$7FFD` adds 8 to the bank and bit 7 adds 16. On the 1024K bit 5 adds 32; the program clears port `$EFF7` first to allow that. The pages of the `.z80` file are numbered the same way.
 
 ## Paging
 
@@ -500,7 +550,7 @@ A name that begins with `_` is never warned about. Neither is one that only anot
 
 ## Limits
 
-- T-states leave out contended memory, so code that writes to the screen while the ULA is drawing runs slower than the report says. The figures are otherwise upper bounds.
+- T-states, also those of `exact`, leave out contended memory, so code that writes to the screen while the ULA is drawing runs slower than the report says. The figures are otherwise upper bounds.
 - An expression that needs more registers than exist is an error that asks you to split it. The compiler never spills silently.
 - 128K programs come out as `.z80` only, not `.tap`. +3 special paging is not supported.
 - Fixed sprites are not clipped, and loose ones only at the top and bottom.

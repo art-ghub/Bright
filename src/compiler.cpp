@@ -6,17 +6,18 @@
 #include <sstream>
 
 const vector<Machine> MACHINES = {
-    {"48", "Spectrum 48K", 48, 0, 69888, false, {}, 0},
-    {"128", "Spectrum 128K", 128, 8, 70908, false, {}, 4},
-    {"scorpion256", "Scorpion 256K", 256, 16, 69888, true, {}, 10},
-    {"pentagon512", "Pentagon 512K", 512, 32, 71680, false, {6, 7}, 9},
+    {"48", "Spectrum 48K", 48, 0, 69888, false, {}, 0, 224, 14335},
+    {"128", "Spectrum 128K", 128, 8, 70908, false, {}, 4, 228, 14361},
+    {"pentagon128", "Pentagon 128K", 129, 8, 71680, false, {}, 9, 224, 17988}, // pages like the Spectrum, but keeps other time
+    {"scorpion256", "Scorpion 256K", 256, 16, 69888, true, {}, 10, 224, 14335},
+    {"pentagon512", "Pentagon 512K", 512, 32, 71680, false, {6, 7}, 9, 224, 17988},
     // bit 5 locks paging on every other machine, and here while bit 2 of port $EFF7 is set
-    {"pentagon1024", "Pentagon 1024K", 1024, 64, 71680, false, {6, 7, 5}, 9},
+    {"pentagon1024", "Pentagon 1024K", 1024, 64, 71680, false, {6, 7, 5}, 9, 224, 17988},
 };
 const vector<std::pair<string, int>> CONSTS = {
     {"BLACK", 0},  {"BLUE", 1},     {"RED", 2},     {"MAGENTA", 3}, {"GREEN", 4}, {"CYAN", 5},    {"YELLOW", 6},
     {"WHITE", 7},  {"BRIGHT", 64},  {"FLASH", 128}, {"true", 1},    {"false", 0}, {"MIRROR", 64}, {"UPSIDE", 128},
-    {"SPECTRUM48", 48}, {"SPECTRUM128", 128}, {"SCORPION256", 256}, {"PENTAGON512", 512}, {"PENTAGON1024", 1024},
+    {"SPECTRUM48", 48}, {"SPECTRUM128", 128}, {"PENTAGON128", 129}, {"SCORPION256", 256}, {"PENTAGON512", 512}, {"PENTAGON1024", 1024},
 };
 const char* const MODE_NAME[] = {"main", "crit", "isr"};
 
@@ -180,6 +181,9 @@ void Compiler::choose(const vector<Decl*>& ds) {
     for (auto& [n, v] : CONSTS) consts[sym(n)] = v;
     consts[sym("MACHINE")] = machine->id;
     consts[sym("BANKS")] = machine->banks;
+    consts[sym("FRAME_T")] = machine->frame;
+    consts[sym("LINE_T")] = machine->line;
+    consts[sym("SCREEN_T")] = machine->screen;
 }
 
 /** Register declarations. A "when" waits until everything around it is known. */
@@ -1271,6 +1275,9 @@ void Compiler::start() {
         if (!f->ps.empty() || f->ret || f->bank != Decl::NONE) throw CompileError{f->line, *f->n + " must live outside banks and take and return nothing"};
     }
     iy_free = !irqs.empty() || quiet; // otherwise the ROM interrupt handler runs and needs iy
+    timed = false;
+    for (Decl* g : globals.all())
+        if (g->k == Decl::FN) walk(g->body, [&](Node* x) { timed |= x->k == K::Exact || (x->k == K::Wait && x->a); });
     irq = nullptr;
     if (!irqs.empty()) {
         for (Decl* f : reach(irqs[0])) {

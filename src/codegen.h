@@ -118,6 +118,7 @@ struct FnGen {
     const SrcFile* file = nullptr; // of the inline function being pasted
     Sym inner = nullptr;           // its name
     bool instack = false;
+    int exacting = 0; // inside so many exact blocks
     vector<std::pair<Sym, int64_t>> memslots;
     Names dying;
     double around = 0; // bytes that callers need to load the arguments, beyond the least
@@ -278,6 +279,16 @@ struct FnGen {
     void set(Sym n, int64_t v);
     void block(List* ss, const vector<Slot*>& inherit = {});
     void statement(Node* s, const vector<Slot*>& inh);
+    void mark(const string& what);
+    void gap() { if (exacting) mark("gap"); }
+    void meet(const string& l) { // a label where A and the flags are free, however one gets there
+        gap();
+        place(l);
+        if (exacting) mark("free");
+    }
+    void s_exact(Node* s, const vector<Slot*>& inh);
+    void s_until(Node* s);
+    void point_stack(Node* e, const string& save = "");
     void comment(int ln);
     std::shared_ptr<const vector<Local>> visible() const;
     void directcall(const Node* e);

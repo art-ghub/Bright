@@ -30,7 +30,7 @@
             "id": "machine",
             "type": "pickString",
             "description": "Built with --target",
-            "options": ["scorpion256", "pentagon512", "pentagon1024"]
+            "options": ["pentagon128", "scorpion256", "pentagon512", "pentagon1024"]
         }
     ]
 }

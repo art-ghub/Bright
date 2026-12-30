@@ -148,8 +148,12 @@
           "match": "\\b(?:import|incbin)\\b"
         },
         {
+          "name": "variable.language.bright",
+          "match": "(?<=^|[{}:])\\s*\\bsp\\b(?=\\s*=[^=])"
+        },
+        {
           "name": "keyword.other.statement.bright",
-          "match": "(?<=^|[{}:])\\s*\\b(?:border|out|push|stack|critical|flip|down)\\b|\\bwith\\s+bank\\b|\\bwait\\s+frame\\b|\\bassert\\b"
+          "match": "(?<=^|[{}:])\\s*\\b(?:border|out|push|stack|critical|exact|flip|down)\\b|\\bwith\\s+bank\\b|\\bwait\\s+(?:frame|until)\\b|\\bassert\\b"
         },
         {
           "name": "keyword.declaration.bright",
@@ -195,11 +199,11 @@
       "patterns": [
         {
           "name": "constant.language.bright",
-          "match": "\\b(?:true|false|BLACK|BLUE|RED|MAGENTA|GREEN|CYAN|YELLOW|WHITE|BRIGHT|FLASH|MIRROR|UPSIDE|TARGET|BANKS|MACHINE|SPECTRUM48|SPECTRUM128|SCORPION256|PENTAGON512|PENTAGON1024)\\b"
+          "match": "\\b(?:true|false|BLACK|BLUE|RED|MAGENTA|GREEN|CYAN|YELLOW|WHITE|BRIGHT|FLASH|MIRROR|UPSIDE|TARGET|BANKS|MACHINE|FRAME_T|LINE_T|SCREEN_T|SPECTRUM48|SPECTRUM128|PENTAGON128|SCORPION256|PENTAGON512|PENTAGON1024)\\b"
         },
         {
           "name": "constant.language.bright",
-          "match": "\\b(?:scorpion256|pentagon512|pentagon1024)\\b"
+          "match": "\\b(?:pentagon128|scorpion256|pentagon512|pentagon1024)\\b"
         },
         {
           "name": "variable.other.constant.bright",

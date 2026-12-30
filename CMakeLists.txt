@@ -19,7 +19,7 @@ file(CONFIGURE OUTPUT prelude.cpp CONTENT "#include \"compiler.h\"\nconst char* 
 
 add_executable(bright
   src/base.cpp src/ast.cpp src/parser.cpp src/z80asm.cpp src/compiler.cpp src/checks.cpp src/pictures.cpp
-  src/codegen.cpp src/statements.cpp src/layout.cpp src/output.cpp src/main.cpp ${CMAKE_CURRENT_BINARY_DIR}/prelude.cpp)
+  src/codegen.cpp src/statements.cpp src/layout.cpp src/timing.cpp src/output.cpp src/main.cpp ${CMAKE_CURRENT_BINARY_DIR}/prelude.cpp)
 target_include_directories(bright PRIVATE src)
 
 if(MSVC)

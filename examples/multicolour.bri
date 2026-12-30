@@ -1,0 +1,317 @@
+// Multicolour: 16 columns that change their colours on every scan line, not on every eighth.
+// The Spectrum has no such mode. The program writes new colours for each line just before the ULA reads
+// them, so every line has to take the same time as the electron beam. "exact LINE_T" sees to that.
+//
+// SPACE goes on to the next effect.
+
+target 48, 128, pentagon128, scorpion256
+
+const LEFT = 8          // the first of the 16 columns
+const EFFECTS = 3
+
+// The picture: each scan line shows a row of 16 colours from anywhere in memory.
+// All effects do nothing but choose rows.
+var rows: u8*[192]
+table black: u8[16] = |i| 0
+
+var effect: u8 = 0
+var time: u8 = 0        // frames, for the movement
+var age: u16 = 0        // frames since the effect began
+
+interrupt fn frame() { }    // only there for "wait until", which has to know how long it takes
+
+// ---- where the rows of the effects are
+
+const TURN = 128        // positions of the column in a whole turn; twice, with the colours of each side exchanged
+const SHAPES = 128      // of the plasma
+const HORIZON = 96      // lines above it, and below it
+const DEEP = 16         // rows that the waves can reach beyond the picture
+
+// Not below $8000: the ULA would slow down reading them, and the lines would come too late.
+when BANKS > 0 {
+    bank 0 {            // it is always there in this program
+        var column: u8[TURN * 16 * 2]
+        var plasma: u8[SHAPES * 16]
+        var sky: u8[HORIZON * 16]
+        var sea: u8[(HORIZON + DEEP) * 16]
+    }
+} else {
+    var column: u8[TURN * 16 * 2]
+    var plasma: u8[SHAPES * 16]
+    var sky: u8[HORIZON * 16]
+    var sea: u8[(HORIZON + DEEP) * 16]
+}
+
+// ---- making rows, before the show begins
+
+table wave: i8[256] aligned = |i| round(sin(i * 6.28318 / 256) * 127)
+
+// Set a dot of a row. The left one of a cell is its paper, the right one its ink.
+fn dot(row: u8*, x: u8, colour: u8) {
+    var p: u8* = row + (x >> 1)
+    if x & 1 == 0 { *p = *p & 7 | (colour & 7) << 3 | colour & BRIGHT }
+    else { *p = *p & 0b00111000 | colour | *p & BRIGHT }
+}
+
+// Dots from x up to, but not including, end
+fn dots(row: u8*, x: u8, end: u8, colour: u8) {
+    while x < end {
+        dot(row, x, colour)
+        x += 1
+    }
+}
+
+// ---- 1: a column with four sides that twists
+
+table column_at: u8*[TURN * 2] split = |i| &column + i * 16
+table tile: u8[256] aligned = |i| (i & 16) * 8     // the other colours for every second 16 lines
+table sides: u8[8] = [RED | BRIGHT, YELLOW | BRIGHT, BLUE | BRIGHT, CYAN | BRIGHT, MAGENTA | BRIGHT, WHITE | BRIGHT, GREEN | BRIGHT, YELLOW | BRIGHT]
+
+fn make_column() {
+    var row: u8* = &column
+    for other in 0..2 {
+        for turn in 0..TURN {
+            var angle: u8 = turn + turn
+            for side in 0..4 {
+                var x: u8 = u8(wave[angle] >> 3) + 16
+                angle += 64
+                var end: u8 = u8(wave[angle] >> 3) + 16
+                if x < end {        // otherwise it is on the far side
+                    dots(row, x, end, sides[side + side + other])
+                    dot(row, x, BLACK)
+                }
+            }
+            row += 16
+        }
+    }
+}
+
+inline fn twist(last: u8, lines: u8) {
+    var more: i16 in shadow de = wave[time]     // how far each line is turned against the one below
+    var angle: u16 in shadow hl = word(time, 0)
+    angle += more * (192 - last)
+    var y: u8 in e = time + last
+    stack &rows + u16(last) * 2 {
+        repeat lines in b {
+            var i: u8 in c = angle.hi & 127 | tile[y]
+            push column_at[i]
+            angle += more
+            y -= 1
+        }
+    }
+}
+
+// ---- 2: plasma
+
+table plasma_at: u8*[256] split = |i| &plasma + (i >> 1) * 16
+table heat: u8[16] = [BLACK, BLUE, BLUE, BLUE | BRIGHT, MAGENTA, MAGENTA, RED, RED | BRIGHT, RED | BRIGHT, YELLOW, YELLOW | BRIGHT, WHITE | BRIGHT, YELLOW | BRIGHT, YELLOW, RED, MAGENTA]
+
+fn make_plasma() {
+    var row: u8* = &plasma
+    for shape in 0..SHAPES {
+        for x in 0..32 {
+            var a: u8 = x * 8 + shape * 2
+            var b: u8 = x * 6 - shape * 4
+            var h: u8 = u8(wave[a] >> 2) + u8(wave[b] >> 2) + 64
+            dot(row, x, heat[(h + shape * 2) >> 3 & 15])
+        }
+        row += 16
+    }
+}
+
+inline fn boil(last: u8, lines: u8) {
+    var a: u8 in d = time + last
+    var b: u8 in e = u8(last * 2) - time
+    stack &rows + u16(last) * 2 {
+        repeat lines in b {
+            var shape: u8 = u8(wave[a]) + u8(wave[b])
+            push plasma_at[shape]
+            a -= 1
+            b -= 2
+        }
+    }
+}
+
+// ---- 3: the sun sets over the sea
+
+table sea_at: u8*[HORIZON + DEEP] split = |i| &sea + i * 16
+
+const SUN = 40                      // its radius
+const TOP = 34                      // its first line
+table half: u8[SUN * 2] = |i| round(pow(SUN * SUN - (i - SUN + 0.5) * (i - SUN + 0.5), 0.5) / 4)
+table dusk: u8[14] = [BLACK, BLACK, BLUE, BLUE, BLUE | BRIGHT, MAGENTA, MAGENTA, MAGENTA | BRIGHT, RED, RED, RED | BRIGHT, RED | BRIGHT, YELLOW, YELLOW]
+table order: u8[8] = [0, 4, 2, 6, 1, 5, 3, 7]
+table swell: u8[HORIZON + 1] aligned = |i| int(1500 / (i + 7)) & 255    // waves look closer together far away
+table ripple: u8[256] aligned = |i| round(sin(i * 6.28318 / 256) * 7) + 7
+
+// Between two colours of a list, lines of both take turns: at is in eighths
+inline fn mix(list: u8*, at: u8, y: u8) -> u8 {
+    var i: u8 = at >> 3
+    if at & 7 > order[y & 7] { i += 1 }
+    return list[i]
+}
+
+fn make_sea() {
+    var row: u8* = &sky
+    for y in 0..HORIZON {
+        dots(row, 0, 32, mix(&dusk, y, y))
+        if y >= TOP {
+            var i: u8 = y - TOP
+            var w: u8 = half[i]
+            var colour: u8 = YELLOW | BRIGHT
+            if i > 20 && y & 1 != 0 || i > 36 { colour = RED | BRIGHT }
+            if i > 36 && y & 1 != 0 { colour = YELLOW | BRIGHT }
+            if i < 18 || i & 7 > (i - 10) >> 4 { dots(row, 16 - w, 16 + w, colour) }
+        }
+        row += 16
+    }
+    // the sea shows the sky upside down, without the light
+    var to: u8* = &sea
+    var from: u8* = &sky + (HORIZON - 1) * 16
+    for y in 0..HORIZON + DEEP {
+        repeat 16 {
+            var c: u8 = *from++ & ~BRIGHT
+            if y & 3 == 3 { c = c & 0b001001 }      // blue is what remains of any colour
+            *to++ = c
+        }
+        if y < HORIZON - 1 { from -= 32 } else { from -= 16 }
+    }
+}
+
+inline fn waves(last: u8, lines: u8) {
+    var t: u8 in d = time * 3
+    var n: u8 in e = last - HORIZON              // counts down to the horizon
+    stack &rows + u16(last) * 2 {
+        repeat lines in b {
+            var i: u8 in c = swell[n] + t
+            i = ripple[i] + n
+            push sea_at[i]
+            n -= 1
+        }
+    }
+}
+
+inline fn clouds() {
+    var row: u16 = u16(&sky) + HORIZON * 16
+    stack &rows + HORIZON * 2 {
+        repeat HORIZON in b {
+            row -= 16
+            push row
+        }
+    }
+}
+
+// ---- the time of a frame
+
+// The picture takes 192 lines of it. The rows of the next one are chosen before and after the interrupt,
+// in two parts. They are written with push, so each part begins at its last line.
+const AFTER = FRAME_T - SCREEN_T - 192 * LINE_T      // from the end of the picture to the interrupt
+const LOWER = int((AFTER - 1000) / 130)              // lines whose rows are chosen in that time
+const UPPER = 192 - LOWER                            // and between the interrupt and the picture
+
+// Before it: whatever the worst case is, it has to fit, or the program does not compile.
+fn choose_lower() budget AFTER - 700 {
+    match effect {
+        0    { twist(192, LOWER) }
+        1    { boil(192, LOWER) }
+        else { waves(192, LOWER) }
+    }
+}
+
+// After it: this has to take the same time in every frame, whichever effect it is and whatever it finds.
+// The compiler evens out all the branches.
+fn choose_upper() {
+    exact SCREEN_T - 500 {
+        match effect {
+            0 { twist(UPPER, UPPER) }
+            1 { boil(UPPER, UPPER) }
+            else {
+                waves(UPPER, UPPER - HORIZON)
+                clouds()
+            }
+        }
+    }
+}
+
+// Between two lines the ULA leaves the memory alone for 96T. Reading the colours takes 124T, writing them
+// 100T: so the reading happens while a line is on the screen, and the writing between it and the next.
+fn show() {
+    wait frame
+    choose_upper()
+    stack attr(LEFT + 16, 0) {
+        wait until SCREEN_T - 228
+        unroll 192 as y {
+            exact LINE_T {
+                sp = rows[y]
+                var a: u16 in hl = pop()
+                var b: u16 in de = pop()
+                var c: u16 in bc = pop()
+                var d: u16 in shadow hl = pop()
+                var e: u16 in shadow de = pop()
+                var f: u16 in shadow bc = pop()
+                var g: u16 in ix = pop()
+                var h: u16 in iy = pop()
+                sp = attr(LEFT + 16, y / 8)
+                push h
+                push g
+                push f
+                push e
+                push d
+                push c
+                push b
+                push a
+            }
+        }
+    }
+}
+
+// ---- the program
+
+const FRAMES = 500                  // for each effect
+
+fn light(which: u8, colour: u8) {
+    fill(attr(25, 8) + u16(which) * 64, 7, colour)
+}
+
+fn main() {
+    border BLACK
+    cls(WHITE)
+    for y in 0..24 { fill(attr(LEFT, y), 16, 0) }
+    print "BRIGHT" at 1, 1 colour YELLOW | BRIGHT
+    print "8 BY 1" at 1, 4 colour CYAN
+    print "COLOURS" at 0, 5 colour CYAN
+    print "NO ASM" at 1, 8 colour GREEN
+    print LINE_T at 1, 11 digits 3
+    print "T" at 4, 11
+    print "A LINE" at 1, 12
+    print "TWIST" at 26, 8
+    print "PLASMA" at 25, 10
+    print "SUNSET" at 25, 12
+    print "SPACE" at 25, 21
+    print "NEXT" at 25, 22
+    for y in 0..192 { fill(scr(LEFT * 8, y), 16, 0b00001111) }
+    make_column()
+    make_plasma()
+    make_sea()
+    for y in 0..192 { rows[y] = &black }
+
+    var held: bool = false
+    loop {
+        light(effect, YELLOW | BRIGHT)
+        loop {
+            show()
+            // the picture is on the screen now; what comes here has until the next one begins
+            time += 1
+            age += 1
+            choose_lower()
+            var now: bool = key(SPACE)
+            if age >= FRAMES || now && !held { break }
+            held = now
+        }
+        held = true
+        light(effect, WHITE)
+        age = 0
+        effect += 1
+        if effect == EFFECTS { effect = 0 }
+    }
+}

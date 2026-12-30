@@ -627,7 +627,7 @@ class Parser {
                 return s;
             }
             static const std::unordered_set<string_view> after = {"=", ".", "[", "(", "+=", "-=", "&=", "|=", "^=", "<<=", ">>=", "++"},
-                                                         call = {"if", "while", "match", "return", "print", "border", "unroll", "repeat", "push", "out", "stack", "assert"};
+                                                         call = {"if", "while", "match", "return", "print", "border", "unroll", "repeat", "push", "out", "stack", "assert", "exact"};
             bool plain = op && after.count(x);
             if (!plain || (x == "(" && call.count(w)))
                 if (Node* n = keyword(w, ln)) return n;
@@ -735,6 +735,12 @@ class Parser {
             n->body = block();
             return n;
         }
+        if (w == "exact") {
+            Node* n = make(K::Exact);
+            n->a = expr();
+            n->body = block();
+            return n;
+        }
         if (w == "push") {
             Node* n = make(K::Push);
             n->a = expr();
@@ -742,7 +748,8 @@ class Parser {
         }
         if (w == "wait") {
             Node* n = make(K::Wait);
-            expect("frame");
+            if (accept("until")) n->a = expr();
+            else expect("frame");
             return n;
         }
         if (w == "flip") return make(K::Flip);

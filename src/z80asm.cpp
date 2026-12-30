@@ -296,6 +296,7 @@ bool find_neutral(const string& text) {
         each_word(o, [&](string_view w, size_t) { found |= main_reg(w); });
         return !found;
     }
+    if (mn == "push" || mn == "pop") return ops == "ix" || ops == "iy" || ops == "af";
     return index_of({"rlca", "rrca", "rla", "rra", "cpl", "neg", "scf", "ccf"}, mn) >= 0;
 }
 

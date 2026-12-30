@@ -12,6 +12,7 @@ struct Machine {
     bool high_port;         // bit 4 of port $1FFD adds 8 to the bank
     vector<int> high_bits;  // or the bits of port $7FFD that add 8, 16 and 32
     int z80;                // number of the machine in a .z80 file
+    int line, screen;       // T-states of a scan line; from the interrupt until the ULA fetches the first byte of the picture
 
     int port_bits(int bank) const { // what selects a bank in port $7FFD
         int v = bank & 7;
@@ -88,6 +89,8 @@ struct Inst {
     Slots slots;
     vector<std::pair<Sym, int64_t>> mem; // locals in memory: label, size
     int bank = NOBANK;
+    bool timed = false;  // has parts that take an exact time
+    bool kept = false;   // and they do
     Regs clob = 0;
     vector<Loc> saves;
     double score = 0;
@@ -165,6 +168,7 @@ public:
     bool checking = false;
     std::unordered_map<Sym, int> isr_writes;
     bool isr_flips = false;
+    bool timed = false;  // something in the program takes an exact time
     std::unordered_map<const Node*, Inlined> inlined;
     double thrift = 0.4; // how many T-states a byte is worth
 
@@ -189,6 +193,10 @@ public:
     Sym loosefn(Sym buf, bool flip, FnGen& gen);
     bool flips_used();
     void check_assert(int line, const Node* e, Sym m, FnGen* gen);
+    const int64_t* constant(Sym n) const { // one that is part of the language, like WHITE or BANKS
+        auto i = consts.find(n);
+        return i == consts.end() ? nullptr : &i->second;
+    }
 
 private:
     int org = 0x8000;
@@ -228,6 +236,8 @@ private:
     std::shared_ptr<Slots> lastslots; // of the attempt that began last
     InstP irq, main, tables;
     int table = 0, stack = 0;
+    int waits = 0;          // labels made for waiting
+    int64_t irq_time = -1;  // from the interrupt until it returns, or -1
     Assembled result;
 
     // compiler.cpp
@@ -293,6 +303,10 @@ private:
     void share_endings(const vector<InstP>& order);
     Lines pack(const vector<Decl*>& tables, std::unordered_map<Sym, Lines>& blocks, vector<Section> secs, size_t gap);
     const vector<uint8_t>* bytes_of(int bank) const;
+
+    // timing.cpp
+    void keep_time(Inst& f);
+    void keep_times(const vector<InstP>& line);
 
     // debug.cpp
     string source_path(const SrcFile* f) const;

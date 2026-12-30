@@ -6,7 +6,7 @@ const TOKEN = /(\/\/[^\n]*)|(\n)|("[^"\n]*")|('[^'\n]')|(\$[0-9a-fA-F_]+|0x[0-9a
 const set = s => new Set(s.split(" "))
 const DECLARE = set("target when memory import const enum bits var table struct sprite font bank interrupt inline fn assert")
 const BASIC = set("u8 i8 u16 i16 bool")
-const CONTROL = "if else match while loop repeat for in unroll break continue return var const asm critical stack push out border draw print flip down wait with"
+const CONTROL = "if else match while loop repeat for in unroll break continue return var const asm critical exact stack push out border draw print flip down wait until with"
 // Words after which an operand comes. After an operand itself, a word can only belong to the language: x at y, z mask
 const BEFORE = set(CONTROL + " at to font by digits colour flip step bound as bank pixel budget cost not aligned split sprite table shifts frames")
 const BUILTIN = {
@@ -16,6 +16,17 @@ const BUILTIN = {
     abs: "abs(x)", distance: "distance(a, b): the difference of two u8, whichever is bigger", pop: "pop(): a word from the stack block", fill: "fill(address, count, value)",
     copy: "copy(to, from, count)", sizeof: "sizeof(type or variable)", len: "len(array or enum)", sin: "sin(x), at compile time", cos: "cos(x), at compile time",
     min: "min(a, b), at compile time", max: "max(a, b), at compile time", round: "round(x), at compile time", int: "int(x), at compile time", pow: "pow(a, b), at compile time",
+}
+
+/** Help for words that are not functions */
+const ABOUT = {
+    exact: "exact N { }: takes exactly N T-states, whichever way the code goes. Quicker branches wait for slower ones",
+    until: "wait until N: go on N T-states after the interrupt that ended \"wait frame\"",
+    wait: "wait frame: wait for the next interrupt. wait until N: go on N T-states after it",
+    stack: "stack address { }: push and pop() write and read memory at this address",
+    sp: "sp = address: move the pointer of a stack block",
+    FRAME_T: "T-states in a frame of this machine", LINE_T: "T-states in a scan line of this machine",
+    SCREEN_T: "T-states from the interrupt until the ULA reads the first byte of the picture",
 }
 
 const WORDS = new Set([...CONTROL.split(" "), ...DECLARE, ...BASIC, ...Object.keys(BUILTIN), ..."true false main back lo hi".split(" ")])
@@ -534,4 +545,4 @@ class Index {
     }
 }
 
-module.exports = { File, Index, BUILTIN, BASIC, CONTROL, DECLARE }
+module.exports = { File, Index, ABOUT, BUILTIN, BASIC, CONTROL, DECLARE }

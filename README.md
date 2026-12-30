@@ -1,6 +1,8 @@
 # Bright
 
-A language and compiler for the ZX Spectrum. The language is described in `LANGUAGE.md`.
+A language and compiler for the ZX Spectrum. The language is described in `LANGUAGE.md`. `WHATSNEW.md` lists what has changed.
+
+![Colours that change on every scan line](examples/multicolour.gif)
 
 ## Building the compiler
 
@@ -22,7 +24,7 @@ Then open `examples/ship48.z80` in an emulator. `examples/banks.bri` builds for 
 Two whole games, each with its own `README.md` and `build.sh`:
 
 - `examples/Glim`: a puzzle platformer for the 48K
-- `examples/Isometric`: an isometric game engine, compared with hand-written assembly. Its graphics are not included
+- `examples/Isometric`: an isometric game engine, compared with hand-written assembly. Its graphics are not included, `build.sh` downloads them
 
 All options: `build/bright`
 
@@ -47,6 +49,7 @@ To work on the extension itself, link it instead: `ln -s "$PWD/vscode" ~/.vscode
 | `pictures` | sprites and fonts |
 | `codegen`, `statements` | Z80 code for one function with given registers |
 | `layout` | peephole, sharing code, placing everything in memory |
+| `timing` | `exact` and `wait until`: measures the finished code and adds waiting |
 | `z80asm` | the assembler |
 | `output` | .asm, .map, .z80, .tap, .sna, .sld, .dbg, the report |
 
@@ -58,7 +61,7 @@ Tests: `tests/README.md`
 
 ## Releases
 
-Set `version` in `vscode/package.json`, commit, and push a tag with the same number: `git tag v0.1.0 && git push origin v0.1.0`. `.github/workflows/release.yml` builds and tests the Mac and Windows versions, checks that all make the same programs, and leaves a draft of the release on GitHub.
+Set `version` in `vscode/package.json`, describe it at the top of `WHATSNEW.md`, commit, and push a tag with the same number: `git tag v0.1.1 && git push origin v0.1.1`. `.github/workflows/release.yml` builds and tests the Mac, Windows and Linux versions, checks that all make the same programs, and leaves a draft of the release on GitHub. The programs of the examples are part of it: `examples/pack.sh` builds them, and leaves out those that do not build.
 
 ## License
 

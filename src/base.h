@@ -28,7 +28,7 @@ inline const Sym S_u8 = sym("u8"), S_i8 = sym("i8"), S_u16 = sym("u16"), S_i16 =
                  S_sizeof = sym("sizeof"), S_fill = sym("fill"), S_copy = sym("copy"), S_empty = sym(""), S_main = sym("main"),
                  S_back_scr = sym("back_scr"), S_back_cell = sym("back_cell"), S_back_attr = sym("back_attr"),
                  S_print_str = sym("print_str"), S_print_num = sym("print_num"), S_shift_tables = sym("shift_tables"),
-                 S_counter = sym("(counter)");
+                 S_counter = sym("(counter)"), S_sp = sym("sp");
 
 /** A set of names, small and sorted */
 struct Names {

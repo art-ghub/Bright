@@ -3,14 +3,14 @@
 const fs = require("fs")
 const path = require("path")
 const vscode = require("vscode")
-const { Index, BUILTIN, BASIC, CONTROL, DECLARE } = require("./index")
+const { Index, ABOUT, BUILTIN, BASIC, CONTROL, DECLARE } = require("./index")
 
 const ICON = {
     fn: "Function", var: "Variable", table: "Array", const: "Constant", struct: "Struct", enum: "Enum", bits: "Enum", "enum name": "EnumMember",
     bit: "EnumMember", field: "Field", sprite: "Object", font: "Object", region: "Namespace",
 }
 const COMPLETE = { ...ICON, table: "Variable", sprite: "Value", font: "Value", region: "Module", local: "Variable", parameter: "Variable", label: "Reference" }
-const CONSTANTS = "BLACK BLUE RED MAGENTA GREEN CYAN YELLOW WHITE BRIGHT FLASH true false MIRROR UPSIDE BANKS MACHINE".split(" ")
+const CONSTANTS = "BLACK BLUE RED MAGENTA GREEN CYAN YELLOW WHITE BRIGHT FLASH true false MIRROR UPSIDE BANKS MACHINE FRAME_T LINE_T SCREEN_T".split(" ")
 
 function register(context, prelude) {
     const index = new Index(name => {
@@ -136,7 +136,8 @@ function register(context, prelude) {
             const defs = index.resolve(...x)
             if (defs.length) return new vscode.Hover(defs.slice(0, 3).map(about))
             const name = x[0].tokens[x[1]].t
-            return Object.hasOwn(BUILTIN, name) && !x[0].at(".", x[1] - 1) ? new vscode.Hover(BUILTIN[name]) : undefined
+            const text = Object.hasOwn(BUILTIN, name) ? BUILTIN[name] : Object.hasOwn(ABOUT, name) ? ABOUT[name] : undefined
+            return text && !x[0].at(".", x[1] - 1) ? new vscode.Hover(text) : undefined
         },
     }
 
