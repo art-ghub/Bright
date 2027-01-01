@@ -1060,6 +1060,101 @@ fn main() {
 
 
 @test
+def banks_by_number():
+    """with bank VARIABLE, and files and arrays that go over several banks"""
+    import os, tempfile
+
+    data = bytes((i >> 8 ^ i * 7) & 255 for i in range(40000))
+    with tempfile.TemporaryDirectory() as d:
+        open(d + "/music.bin", "wb").write(data)
+        data += bytes(3 * 16384 - len(data))
+        for target, flips in (("pentagon512", 0), ("scorpion1024", 1), ("kay1024", 0), ("evo", 1), ("profi", 0), ("tsconf", 0), ("pentagon1024", 1)):
+            src = f"""target {target}
+bank 16..19 {{ table music: u8[_] = incbin "music.bin" }}
+bank 24..30 {{
+    var frames: u8[4096]
+    var more: u8[100]
+}}
+bank 25 {{ table one: u8[3] = [1, 2, 3] }}
+var total: u16 = 0
+var hits: u16 = 0
+var n: u8 = 0
+var got: u8[3]
+interrupt fn tick() {{
+    with bank 24 + (hits.lo & 3) {{ more[99] = 9 }}
+    hits += 1
+    {"flip" if flips else ""}
+}}
+fn other(i: u8) -> u8 {{
+    var r: u8 = 0
+    with bank 25 {{ r = one[i] }}
+    return r
+}}
+fn inner(k: u8) {{ with bank k {{ frames[7] = k }} }}
+fn main() {{
+    for part in 0..3 {{
+        with bank music.bank + part {{
+            for i in 0..16384 {{ total += music[i] }}
+            got[part] = other(part)
+            inner(24 + part)
+            total += music[5]
+        }}
+    }}
+    n = 29
+    with bank n {{
+        frames[0] = 77
+        with bank 26 {{
+            frames[1] = 5
+            with bank n + 0 {{ frames[2] = 6 }}
+            frames[3] = 8
+        }}
+        frames[4] = 9
+    }}
+    n = total.lo + total.hi + hits.lo
+}}"""
+            open(d + "/a.bri", "w").write(src)
+            c = compiled(src, path=d + "/a.bri")
+            e = Emu(c)
+            assert e.run(2000, c.syms["finished"]) is not None, target
+            assert e.var("total", 2) == (sum(data) + data[5] + data[16389] + data[32773]) & 65535, target
+            assert list(e.peek(c.syms["_got"], 3)) == [1, 2, 3] and e.var("hits", 2) > 50 and e.cur == 0
+            e.map_bank(1)  # writes bank 0 back
+            at = lambda b, name, i=0: e.banks[b][c.syms[name] - 0xC000 + i]
+            assert [at(24 + k, "_frames", 7) for k in range(3)] == [24, 25, 26]
+            assert (at(29, "_frames"), at(26, "_frames", 1), at(29, "_frames", 2), at(26, "_frames", 3), at(29, "_frames", 4)) == (77, 5, 6, 8, 9)
+            assert [at(24 + k, "_more", 99) for k in range(5)] == [9, 9, 9, 9, 0]
+        open(d + "/a.bri", "w").write("target pentagon1024\nbank 8..10 { table m: u8[_] = incbin \"music.bin\" }\nvar x: u8 = 0\nfn main() { with bank 8 { x = m[0] } }")
+        try:
+            compiled("", path=d + "/a.bri")
+            raise AssertionError("no error")
+        except CompileError as x:
+            assert "40000 bytes: that takes 3 banks with 16384 in each, and here are 2" in x.msg, x.msg
+    for target, count in (("128", 8), ("pentagon4096", 256), ("scorpion2048", 128), ("kay4096", 256), ("kay2048", 128), ("pentagon2048", 128)):
+        first = 6 if count == 8 else 8
+        e = go(f"""target {target}
+bank {first}..{count} {{ var a: u8[3] }}
+var bad: u8 = 0
+fn main() {{
+    for b in {first}..{count - 1} {{ with bank b {{ a[2] = b }} }}
+    for b in {first}..{count - 1} {{ with bank b {{ if a[2] != b {{ bad += 1 }} }} }}
+    with bank {count - 1} {{ if a[2] != 0 {{ bad += 1 }} }}
+}}""")
+        assert e.var("bad") == 0, target
+    b = "target pentagon\nram 512\nvar n: u8 = 8\nvar w: u16 = 0\nvar x: u8 = 0\n"
+    err(b + "bank 9 { table t: u8[1] = [1] }\nfn main() { with bank n { x = t[0] } }", "is not a constant; wrap this in \"with bank 9")
+    err(b + "fn main() { with bank w { } }", "use .lo")
+    err(b + "bank 9 { fn f() { with bank n { } } }\nfn main() { with bank 9 { f() } }", "another bank would remove the code")
+    err(b + "bank 9 { fn f() { border 1 } }\nfn main() { with bank n { f() } }", "an unknown bank is mapped here")
+    err(b + "bank 9..9 { var a: u8 }\nfn main() { }", "is empty")
+    err(b + "bank 8..10 { table a: u8[1] = [1] }\nfn main() { }", "can only have")
+    err(b + "bank 8..10 { fn f() { } }\nfn main() { }", "can only have")
+    err(b + "bank 1..4 { var a: u8 }\nfn main() { }", "no bank 2 to use")
+    err(b + "bank 30..33 { var a: u8 }\nfn main() { }", "no bank 32 to use")
+    err(b + "bank 8..12 { var a: u8 }\nbank 10..14 { var c: u8 }\nfn main() { }", "overlap with 8..12 of 'a'")
+    err("var n: u8 = 1\nfn main() { with bank n { } }", "bigger machine")
+
+
+@test
 def memory_sizes():
     """ram N: at least that much on every machine"""
     built = lambda head, target=None, ram=None: compiled(head + "\nfn main() { }", target, ram=ram).machine

@@ -318,6 +318,7 @@ struct FnGen {
     void masked(const std::function<void()>& body);
     void pageout(const char* port = "$7FFD");
     void setbank(int n, int old);
+    void mapbank();
     void s_withbank(Node* s, const vector<Slot*>& inh);
     void s_flip();
     void s_stack(Node* s, const vector<Slot*>& inh);

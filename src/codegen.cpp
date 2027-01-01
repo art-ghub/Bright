@@ -151,9 +151,9 @@ Slot* FnGen::local(const Node* e) const {
 
 /** Check that the bank holding a global is mapped here */
 void FnGen::touch(const Decl* g) const {
-    if (g->bank == Decl::NONE || bank == g->bank) return;
+    if (g->bank == Decl::NONE || (bank >= g->bank && bank < g->bank + g->banks) || (g->banks > 1 && bank == VARIED)) return;
     err(cat(repr(*g->n), " lives in bank ", g->bank, ", but ",
-            bank == UNKNOWN ? "the bank mapped here is not known (interrupt)" : cat("bank ", bank == NOBANK ? "None" : std::to_string(bank), " is mapped here"),
+            bank == UNKNOWN ? "the bank mapped here is not known (interrupt)" : bank == VARIED ? "the number of the bank mapped here is not a constant" : cat("bank ", bank == NOBANK ? "None" : std::to_string(bank), " is mapped here"),
             "; wrap this in \"with bank ", g->bank, " { ... }\""));
 }
 
@@ -306,6 +306,7 @@ const Type* FnGen::typeof_(const Node* e) {
             err(k == K::Deref ? "* needs a pointer, this is " + tname(t) : "cannot index " + tname(t));
         }
         case K::Field: {
+            if (C.banked(e, const_cast<FnGen*>(this))) return T_num;
             const Type* t = typeof_(e->a);
             if (is_structptr(t)) return C.field(t->el->name, e->n, *this).second;
             if (is_struct(t)) return C.field(t->name, e->n, *this).second;
@@ -1577,7 +1578,7 @@ void FnGen::call(Node* e, const Dst& dst) {
     if (!g || g->k != Decl::FN) err("unknown function " + repr(*e->n));
     if (g->irq) err("interrupt functions cannot be called");
     if (g->bank != Decl::NONE && g->bank != bank)
-        err(cat(e->n, "() lives in bank ", g->bank, " but ", bank == UNKNOWN ? "an unknown bank" : cat("bank ", bank == NOBANK ? "None" : std::to_string(bank)),
+        err(cat(e->n, "() lives in bank ", g->bank, " but ", bank == UNKNOWN || bank == VARIED ? "an unknown bank" : cat("bank ", bank == NOBANK ? "None" : std::to_string(bank)),
                 " is mapped here; call it inside \"with bank ", g->bank, " { ... }\""));
     if (g->inl) return inline_(g, e, dst);
     InstP i = C.instance(g, mode, bank, line);

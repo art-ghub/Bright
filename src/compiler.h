@@ -197,6 +197,7 @@ public:
     Mode usual() const { return quiet ? Mode::CRIT : Mode::MAIN; } // the interrupt mode of code outside critical blocks
     std::pair<bool, bool> traits(Decl* f, vector<Decl*> seen = {}); // depends on: interrupt mode, mapped bank
     vector<Decl*> reach(Decl* f);
+    Decl* banked(const Node* e, FnGen* gen); // NAME.bank
     InstP instance(Decl* f, Mode mode, int bank, int line);
     bool in_one_page(Decl* g, int64_t size);
     Sym memlabel(const string& fn, Key key, Sym name);

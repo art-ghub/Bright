@@ -491,13 +491,22 @@ class Parser {
         }
         if (w == "font") return {font(ln, bank)};
         if (w == "bank") {
-            int n = number_("the bank");
+            int n = number_("the bank"), end = n + 1;
+            bool range = accept("..");
+            if (range && (end = number_("the end of the banks")) <= n) err("this range of banks is empty; the second number is the first bank after it");
             expect("{");
             nls();
             if (bank != Decl::NONE) err("banks do not nest");
             vector<Decl*> ds;
             while (!accept("}")) {
-                for (Decl* d : decl(n)) ds.push_back(d);
+                for (Decl* d : decl(n)) {
+                    ds.push_back(d);
+                    if (!range) continue;
+                    d->banks = end - n;
+                    bool file = d->init && d->init->k == K::Incbin;
+                    if (d->k != Decl::GLOBAL || d->at || !(file || (!d->init && !d->ro)))
+                        throw CompileError{d->line, "a range of banks can only have \"var\" without a value, and \"table\" with incbin"};
+                }
                 endl();
             }
             return ds;

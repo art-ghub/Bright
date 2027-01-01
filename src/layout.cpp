@@ -579,8 +579,27 @@ void Compiler::layout() {
     Lines& first = slow ? early : fixed;
     size_t gap = slow ? 0 : fixed.size(); // tables that must not cross a page go here
     std::stable_sort(gs.begin(), gs.end(), [](Decl* a, Decl* b) { return a->layout < b->layout; });
+    std::map<int, Lines> front; // what is at the same address in several banks comes first in them
+    for (Decl* g : gs) {
+        if (g->banks == 1) continue;
+        bool named = true;
+        auto all = g->raw;
+        for (int b = g->bank; b < g->bank + g->banks; b++) {
+            Lines part = blocks[g->n];
+            if (g->has_raw) {
+                auto from = all.begin() + all.size() / g->banks * (b - g->bank);
+                g->raw.assign(from, from + all.size() / g->banks);
+                part = data(g);
+            }
+            for (auto& l : part)
+                if (named || l.k != 'l') front[b].push_back(l);
+            named = false;
+        }
+        g->raw = all;
+    }
+    for (auto& [b, l] : front) banks[b].insert(banks[b].begin(), l.begin(), l.end());
     for (Decl* g : gs)
-        if (!packed(g) && (g->layout == Layout::NO || g->bank != Decl::NONE)) append(g->bank != Decl::NONE ? banks[g->bank] : g->ro ? first : fixed, blocks[g->n]);
+        if (g->banks == 1 && !packed(g) && (g->layout == Layout::NO || g->bank != Decl::NONE)) append(g->bank != Decl::NONE ? banks[g->bank] : g->ro ? first : fixed, blocks[g->n]);
     for (auto& [s, l] : strings) {
         string t = "db ";
         for (uint32_t c : letters(*s)) t += std::to_string(c) + ",";
@@ -591,6 +610,8 @@ void Compiler::layout() {
         append(fixed, {Lab("port_7ffd"), Data("db $10"), Lab("back_hi"), Data("db $80")});
         for (size_t i = 0; i < machine->ports.size(); i++)
             if (machine->pages(i)) append(fixed, {Lab(machine->port_copy(i)), Data("db " + fmt(machine->ports[i].base))});
+        for (const char* l : {"bank_now", "bank_now_isr"})
+            if (words.count(l)) append(fixed, {Lab(l), Data("ds 1")});
     }
     for (auto& i : order)
         for (auto& [l, n] : i->mem)

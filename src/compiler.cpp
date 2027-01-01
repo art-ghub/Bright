@@ -336,11 +336,16 @@ void Compiler::add(Decl* d) {
                 break;
             }
     if (d->bank != Decl::NONE && !paged) throw CompileError{d->line, "banks need \"target 128\" or a bigger machine at the top of the file"};
-    if (d->bank != Decl::NONE && (d->bank == 2 || d->bank == 5 || d->bank < 0 || d->bank >= machine->banks())) {
-        string all = "0, 1, 3, 4, 6, 7";
-        if (machine->banks() > 8) all += cat(", and 8 to ", machine->banks() - 1);
-        throw CompileError{d->line, cat("there is no bank ", d->bank, " to use on the ", machine->name, ": ", all, " (5 and 2 are always mapped at $4000 and $8000)")};
-    }
+    for (int b = d->bank; d->bank != Decl::NONE && b < d->bank + d->banks; b++)
+        if (b == 2 || b == 5 || b < 0 || b >= machine->banks()) {
+            string all = "0, 1, 3, 4, 6, 7";
+            if (machine->banks() > 8) all += cat(", and 8 to ", machine->banks() - 1);
+            throw CompileError{d->line, cat("there is no bank ", b, " to use on the ", machine->name, ": ", all, " (5 and 2 are always mapped at $4000 and $8000)")};
+        }
+    if (d->banks > 1)
+        for (auto& [n, g] : globals.items())
+            if (g->banks > 1 && g->bank < d->bank + d->banks && d->bank < g->bank + g->banks && (g->bank != d->bank || g->banks != d->banks))
+                throw CompileError{d->line, cat("the banks ", d->bank, "..", d->bank + d->banks, " overlap with ", g->bank, "..", g->bank + g->banks, " of ", repr(*g->n))};
     if (d->k == Decl::SPRITE) sprite(d);
     if (d->k == Decl::FONT) font(d);
 }
@@ -502,7 +507,13 @@ void Compiler::settle(Decl* g) {
         g->raw.assign(raw.begin(), raw.end());
         g->has_raw = true;
         if (!is_arr(t)) throw CompileError{g->line, "incbin needs an array type"};
-        t = t_arr(int64_t(g->raw.size()), t->el);
+        if (g->banks > 1) { // each bank has a part of the file
+            int64_t part = t->n < 0 ? 16384 : sizeof_(t), need = (int64_t(g->raw.size()) + part - 1) / part;
+            if (need > g->banks)
+                throw CompileError{g->line, cat(*i->s, " has ", g->raw.size(), " bytes: that takes ", need, " banks with ", part, " in each, and here are ", g->banks)};
+            g->raw.resize(part * g->banks);
+            t = t_arr(part / sizeof_(t->el), t->el);
+        } else t = t_arr(int64_t(g->raw.size()), t->el);
     } else if (is_arr(t) && t->n < 0) {
         if (!i || (i->k != K::List && i->k != K::Str)) throw CompileError{g->line, "size _ needs a list or string"};
         t = t_arr(i->k == K::List ? i->args->n : int64_t(letters(*i->s).size()) + 1, t->el);
@@ -679,6 +690,7 @@ Val Compiler::fold0(const Node* e, FnGen* gen) {
             return Val::of(e->op == Op::SHL ? shifted(x, y) : x >> std::min<int64_t>(y, 63));
         }
         case K::Field:
+            if (Decl* g = banked(e, gen)) return Val::of(g->bank);
             if (e->a->k == K::Name && bitsets.get(e->a->n) && !(gen && gen->find(e->a->n))) return Val::of(bit_mask(e->a->n, e->n, gen, e->line));
             if (e->n == S_lo || e->n == S_hi) {
                 Val v = fold(e->a, gen);
@@ -688,6 +700,14 @@ Val Compiler::fold0(const Node* e, FnGen* gen) {
         case K::Call: return builtin(e, gen);
         default: return {};
     }
+}
+
+/** The global whose bank this expression asks for, or nullptr */
+Decl* Compiler::banked(const Node* e, FnGen* gen) {
+    static const Sym S_bank = sym("bank");
+    if (e->k != K::Field || e->n != S_bank || e->a->k != K::Name || (gen && gen->find(e->a->n))) return nullptr;
+    Decl* g = globals.get(e->a->n);
+    return g && g->bank != Decl::NONE && !(g->k == Decl::GLOBAL && (is_struct(g->ty) || is_structptr(g->ty))) ? g : nullptr;
 }
 
 int Compiler::bit_mask(Sym bits, Sym f, FnGen* gen, int line) {
@@ -952,6 +972,7 @@ InstP Compiler::instance(Decl* f, Mode mode, int bank, int line) {
     }
     string label = "_" + *f->n;
     if (md != Mode::MAIN && md != usual() && !f->irq) label += string("_") + MODE_NAME[int(md)];
+    if (bk == VARIED) label += "_bn";
     if (bk > 0 && bk != f->bank) label += cat("_b", bk);
     active.push_back(f);
     const SrcFile* keep = cur;

@@ -514,7 +514,26 @@ fn load() { with bank 3 { unpack() } }
 - Reading banked data or calling banked code while another bank is mapped is an error. So is code that would page itself out.
 - An interrupt can use `with bank` too. It restores whatever bank it interrupted, even halfway through a switch.
 - Banks whose bits are also in `$1FFD` or `$DFFD` (see the table above) take about 40T more for each of these ports that changes. Where `$7FFD` has all bits, all switches cost the same.
+- The number can be a variable: see below. `NAME.bank` is the bank that a name lives in, as a constant.
 - Pointers do not remember their bank. If you keep one, map its bank yourself before using it.
+
+**Many banks:** `bank A..B { }` declares something that every bank from A to B - 1 has, at the same address. `with bank` takes any `u8` then:
+
+```
+target pentagon
+ram 2048
+bank 64..72 { table music: u8[_] = incbin "music.bin" }       // a file of up to 128K
+bank 80..120 {                                                // 40 levels
+    table map: u8[2048] = incbin "maps.bin"                   // the first 2048 bytes are in bank 80, the next in 81
+    var seen: u8[256]                                         // each bank has its own
+}
+fn load(level: u8) { with bank map.bank + level { unpack(map) } }
+```
+
+- A table gets a part of its file in each bank, as long as its type says. `u8[_]` is a whole bank, 16384 bytes. What the file does not fill is 0. It is an error if the file is too long for the banks.
+- Such a block can only have `var` without a value, and `table` with `incbin`. Two of them can have the same banks, but not only some of them in common. An ordinary `bank 80 { }` can add more to one of the banks.
+- Inside `with bank` with a variable, only names of such blocks can be used. The compiler does not check that the number is one of their banks. Other data and code in banks need a constant number, also there: `with bank 9 { }` inside it is fine.
+- To map a bank and restore the one before takes 200T to 400T with a variable number, and 110T to 220T with a constant.
 
 **Double buffering:** `flip` swaps the visible screen. Inside `with bank 7`, `back_scr`, `back_cell`, `back_attr`, `draw ... to back` and `print ... to back` write to the hidden one. When a program uses `flip`, bank 7 cannot hold anything else.
 

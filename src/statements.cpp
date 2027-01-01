@@ -1034,7 +1034,7 @@ void FnGen::pageout(const char* port) {
 void FnGen::setbank(int n, int old) {
     const Machine& m = *C.machine;
     for (size_t i = 0; i < m.ports.size(); i++) {
-        if (!m.pages(i) || (n != UNKNOWN && old != UNKNOWN && m.port_value(i, n) == m.port_value(i, old))) continue;
+        if (!m.pages(i) || (n != UNKNOWN && old != UNKNOWN && old != VARIED && m.port_value(i, n) == m.port_value(i, old))) continue;
         string copy = "(" + m.port_copy(i) + ")";
         if (n == UNKNOWN) emit("ld a," + copy);
         else {
@@ -1052,28 +1052,84 @@ void FnGen::setbank(int n, int old) {
     pageout();
 }
 
+static string bank_now(Mode mode) { return mode == Mode::ISR ? "(bank_now_isr)" : "(bank_now)"; }
+
+/** Map the bank whose number is in bank_now. The same order of writes as in setbank, for the same reason. */
+void FnGen::mapbank() {
+    const Machine& m = *C.machine;
+    bool keep = !free(BC);
+    if (keep) emit("push bc");
+    string now = "ld a," + bank_now(mode);
+    // the bits for one port: those that move by the same distance go together
+    auto gather = [&](int from, bool low) {
+        std::map<int, int> moves; // how far to rotate left -> the bits of the number
+        if (low) moves[0] = 7;
+        for (size_t i = 0; i < m.bits.size(); i++)
+            if (m.bits[i] >= from && m.bits[i] < from + 8) moves[(m.bits[i] - from - int(i) - 3) & 7] |= 8 << i;
+        bool first = true;
+        for (auto& [left, mask] : moves) {
+            if (!first) emit("ld c,a");
+            em(now, "and " + fmt(mask));
+            for (int i = 0; i < (left <= 4 ? left : 8 - left); i++) emit(left <= 4 ? "rlca" : "rrca");
+            if (!first) emit("or c");
+            first = false;
+        }
+    };
+    auto send = [&](const string& copy, int port) {
+        if (mode != Mode::ISR) emit("ld (" + copy + "),a");
+        em("ld bc,$" + hex(port), "out (c),a");
+    };
+    for (size_t i = 0; i < m.ports.size(); i++) {
+        if (!m.pages(i)) continue;
+        gather(8 * int(i) + 8, false);
+        if (m.ports[i].base) emit("or " + fmt(m.ports[i].base));
+        send(m.port_copy(i), m.ports[i].address);
+    }
+    gather(0, true);
+    em("ld c,a", "ld a,(port_7ffd)", "and " + fmt(m.port_keep()), "or c");
+    send("port_7ffd", 0x7FFD);
+    if (keep) emit("pop bc");
+}
+
 void FnGen::s_withbank(Node* s, const vector<Slot*>& inh) {
-    int n = int(number(s->a, "bank number"));
     if (!C.machine->banks()) err("banks need \"target 128\" or a bigger machine");
-    if (n < 0 || n >= C.machine->banks()) err(cat("the ", C.machine->name, " has banks 0 to ", C.machine->banks() - 1));
+    Val known = fold(s->a);
+    int n = known ? int(known.round()) : VARIED;
+    if (known && (n < 0 || n >= C.machine->banks())) err(cat("the ", C.machine->name, " has banks 0 to ", C.machine->banks() - 1));
     if (fn->bank != Decl::NONE && n != fn->bank)
-        err(cat(fn->n, "() runs from bank ", fn->bank, "; mapping bank ", n, " would remove the code being executed. Move the function out of the bank block"));
+        err(cat(fn->n, "() runs from bank ", fn->bank, "; mapping ", known ? cat("bank ", n) : "another bank", " would remove the code being executed. Move the function out of the bank block"));
     if (instack) err("switch banks outside the stack block");
     int old = bank;
-    depth++;
-    if (old == n) block(s->body, inh);
-    else {
-        auto go = [&](int b, int was) {
-            if (C.isr_flips && mode == Mode::MAIN) masked([&] { setbank(b, was); });
-            else setbank(b, was);
-        };
-        go(n, old);
-        bank = n;
+    if (old == n && known) {
+        depth++;
         block(s->body, inh);
-        bank = old;
-        line = s->line;
-        go(old, n);
+        depth--;
+        return;
     }
+    auto safe = [&](const std::function<void()>& f) {
+        if (C.isr_flips && mode == Mode::MAIN) masked(f);
+        else f();
+    };
+    string saved; // where the number of the bank before is, if that is not a constant either
+    if (old == VARIED) {
+        Sym l = C.memlabel(label, {s}, sym("bank"));
+        memslots.emplace_back(l, 1);
+        saved = "(" + *l + ")";
+        em("ld a," + bank_now(mode), "ld " + saved + ",a");
+    }
+    if (!known) {
+        fits(s->a, T_u8, "the bank number");
+        gen8(s->a);
+        emit("ld " + bank_now(mode) + ",a");
+    }
+    depth++;
+    safe([&] { known ? setbank(n, old) : mapbank(); });
+    bank = n;
+    block(s->body, inh);
+    bank = old;
+    line = s->line;
+    if (old == VARIED) em("ld a," + saved, "ld " + bank_now(mode) + ",a");
+    safe([&] { old == VARIED ? mapbank() : setbank(old, n); });
     depth--;
 }
 

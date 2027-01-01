@@ -55,7 +55,8 @@ using Lines = vector<Line>;
 constexpr char MARK = 1; // begins a comment that is a note for timing.cpp
 
 constexpr int FIXED = -1; // the section that is always mapped
-constexpr int NOBANK = -1, UNKNOWN = -2;
+constexpr int NOBANK = -1, UNKNOWN = -2; // UNKNOWN: whatever was there before an interrupt
+constexpr int VARIED = -3;               // the one whose number is in the variable bank_now
 
 struct Section {
     int bank;

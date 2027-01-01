@@ -8,6 +8,12 @@
 - `ram 128, 512` builds the program for both, and `--ram 512` chooses one.
 - `MACHINE` is only the platform now: `PENTAGON` and `SCORPION` instead of `PENTAGON512` and `SCORPION256`. Use `BANKS` for the size. Names like `pentagon512` still work in `target` and `--target`.
 
+**Many banks**
+
+- `with bank n` works with a variable.
+- `bank 64..72 { table music: u8[_] = incbin "music.bin" }` spreads a file over several banks. Variables in such a block exist once in each bank.
+- `music.bank` is the first bank of it.
+
 **More machines**
 
 - `plus3`, for programs that depend on time. It is also for the +2A.

@@ -176,6 +176,7 @@ struct Decl {
     Sym n = nullptr;
     const SrcFile* file = nullptr;
     int bank = NONE;
+    int banks = 1; // more: every one of so many banks has this at the same address
     static constexpr int NONE = -1;
     // var and table
     const Type* ty = nullptr;
