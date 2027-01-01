@@ -13,13 +13,15 @@
 - `with bank n` works with a variable.
 - `bank 64..72 { table music: u8[_] = incbin "music.bin" }` spreads a file over several banks. Variables in such a block exist once in each bank.
 - `music.bank` is the first bank of it.
+- `atan2(y, x)` works at compile time.
 
 **More machines**
 
 - `plus3`, for programs that depend on time. It is also for the +2A.
 - The Pentagon with 2048K and 4096K, the Scorpion with 1024K and 2048K, and the KAY with 256K to 4096K.
 - `profi`, with all its banks.
-- `evo` and `tsconf`, the two configurations of the ZX Evolution.
+- `evo` and `tsconf`, the two configurations of the ZX Evolution. `tsconf` can use 3.5 megabytes, and `--spg` writes a file for the real machine.
+- `examples/tunnel.bri` fills 3 megabytes with pictures and plays them at 50 a second.
 - `atm2`, as a 128K with its own timing.
 
 **Scorpion**

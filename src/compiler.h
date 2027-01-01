@@ -20,7 +20,7 @@ struct Machine {
     vector<Port> ports = {}; // the other ports
     bool even = false;       // every instruction begins at an even T-state, so an odd one takes 1T more
 
-    int banks() const { return ram < 128 ? 0 : ram / 16; }
+    int banks() const { return ram < 128 ? 0 : whole ? 0xE0 : ram / 16; }
     int time(int t) const { return even ? t + (t & 1) : t; }
     int part(int bank, int from) const {
         int v = 0;
@@ -31,9 +31,11 @@ struct Machine {
     int port_bits(int bank) const { return (bank & 7) | part(bank, 0); } // what selects a bank in port $7FFD
     int port_keep() const { return 0xF8 & ~part(-1, 0); } // the bits of port $7FFD that have nothing to do with the bank
     bool pages(size_t port) const { return part(-1, 8 * int(port) + 8); } // does this other port select banks?
-    int port_value(size_t port, int bank) const { return ports[port].base | part(bank, 8 * int(port) + 8); }
+    int port_value(size_t port, int bank) const { return whole ? bank : ports[port].base | part(bank, 8 * int(port) + 8); }
     string port_copy(size_t port) const; // the variable with its last value
     bool unlocks = false; // bit 5 of $7FFD is part of the bank, once port $EFF7 allows it
+    bool whole = false;   // the TS configuration: its only other port takes the number of the bank as it is, $7FFD is not used.
+                          // An .spg cannot fill the last 32 banks: the system needs them
     string key() const;   // the platform, and its memory if there are several sizes
 };
 extern const vector<Machine> MACHINES;
@@ -160,7 +162,7 @@ public:
     string asm_text() const;
     string sld() const;
     string dbg();
-    vector<uint8_t> sna() const, z80() const, tap() const;
+    vector<uint8_t> sna() const, z80() const, spg() const, tap() const;
     string map_text() const;
     string report() const;
 

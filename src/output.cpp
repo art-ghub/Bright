@@ -366,6 +366,113 @@ Bytes Compiler::z80() const {
     return h;
 }
 
+/** The MegaLZ packing: the first byte as it is, then bits that say what follows, with bytes in between.
+ *  1 byte; 000 ddd one byte from 1 to 8 back; 001 byte: two from up to 256 back; 010 three, 011 more.
+ *  Their distance is 0 byte (up to 256) or 1 dddd byte (257 to 4352). */
+static Bytes megalz(const Bytes& d) {
+    constexpr int LONGEST = 257, NEAR = 256, FAR = 0x1100, TRIES = 200;
+    int n = int(d.size());
+    auto wide = [](int length) { // bits of the length, if it is 4 or more
+        int w = 1;
+        while (length - 2 >= 2 << w) w++;
+        return w;
+    };
+    auto cost = [&](int length, int back) { return 3 + (length == 3 ? 0 : 2 * wide(length)) + (back <= NEAR ? 9 : 13); };
+    struct Step {
+        int length = 1, back = 0;
+    };
+    vector<Step> best(n);
+    vector<int> bits(n + 1), last(1 << 16, -1), before(n, -1);
+    auto pair = [&](int i) { return d[i] | d[i + 1] << 8; };
+    for (int i = 0; i + 1 < n; i++) before[i] = last[pair(i)], last[pair(i)] = i;
+    for (int i = n - 1; i > 0; i--) { // the cheapest way from here to the end
+        bits[i] = bits[i + 1] + 9;
+        auto take = [&](int length, int back, int price) {
+            if (price + bits[i + length] < bits[i]) bits[i] = price + bits[i + length], best[i] = {length, back};
+        };
+        for (int back = 1; back <= 8 && back <= i; back++)
+            if (d[i - back] == d[i]) take(1, back, 6);
+        int have = 1, tries = TRIES;
+        for (int j = before[i]; j >= 0 && i - j <= FAR && tries-- && have < LONGEST; j = before[j]) {
+            int length = 2;
+            while (length < LONGEST && i + length < n && d[j + length] == d[i + length]) length++;
+            if (i - j <= NEAR) take(2, i - j, 11);
+            for (int l = length == LONGEST ? length : std::max(have + 1, 3); l <= length; l++) take(l, i - j, cost(l, i - j));
+            have = std::max(have, length);
+        }
+    }
+    Bytes out = {d[0]};
+    size_t at = 0;
+    int left = 0; // free bits in out[at]
+    auto put = [&](int v, int count) {
+        while (count--) {
+            if (!left) at = out.size(), out.push_back(0), left = 8;
+            out[at] |= (v >> count & 1) << --left;
+        }
+    };
+    auto distance = [&](int back) {
+        put(back > NEAR, 1);
+        if (back > NEAR) put((FAR - back) >> 8, 4);
+        out.push_back(uint8_t((back > NEAR ? FAR : NEAR) - back));
+    };
+    for (int i = 1; i < n; i += best[i].length) {
+        auto [length, back] = best[i];
+        if (!back) put(1, 1), out.push_back(d[i]);
+        else if (length == 1) put(0, 3), put(8 - back, 3);
+        else if (length == 2) put(1, 3), out.push_back(uint8_t(NEAR - back));
+        else if (length == 3) put(2, 3), distance(back);
+        else {
+            int w = wide(length);
+            put(3, 3), put(1, w), put(length - 2 - (1 << w), w), distance(back);
+        }
+    }
+    put(3, 3), put(1, 9); // the end
+    return out;
+}
+
+/** An .spg: a program for the TS configuration of the ZX Evolution */
+Bytes Compiler::spg() const {
+    constexpr int SECTOR = 512, RESIDENT = 0x5B00; // the loader puts a few bytes there, below any program
+    Bytes h(1024), data;
+    string n = file_name(path);
+    if (size_t dot = n.rfind('.'); dot != n.npos && dot > 0) n.resize(dot);
+    auto text = [&](size_t at, const string& s) { std::copy_n(s.begin(), std::min<size_t>(s.size(), 32), h.begin() + at); };
+    text(0x00, n);
+    text(0x20, "SpectrumProg");
+    text(0x50, "Bright");
+    h[0x2C] = 0x10; // version 1.0
+    word(h, 0x30, result.syms.at("start"));
+    word(h, 0x32, stack);
+    word(h, 0x38, RESIDENT);
+    int blocks = 0;
+    auto add = [&](int page, int from, Bytes d) { // from is a multiple of 512
+        if (d.empty()) return;
+        Bytes small = megalz(d);
+        auto sectors = [](const Bytes& b) { return (b.size() + SECTOR - 1) / SECTOR; };
+        bool packed = sectors(small) < sectors(d);
+        if (packed) d = small;
+        size_t size = sectors(d);
+        d.resize(size * SECTOR);
+        size_t at = 0x100 + 3 * blocks++;
+        h[at] = uint8_t(from / SECTOR);
+        h[at + 1] = uint8_t((size - 1) | (packed ? 0x40 : 0));
+        h[at + 2] = uint8_t(page);
+        data.insert(data.end(), d.begin(), d.end());
+    };
+    Bytes ram = memory_of(*bytes_of(FIXED), org);
+    int from = org & -SECTOR, end = org + int(bytes_of(FIXED)->size());
+    auto part = [&](int a, int b) { return a < b ? Bytes(ram.begin() + (a - 0x4000), ram.begin() + (b - 0x4000)) : Bytes(); };
+    add(5, 0, part(0x4000, 0x5B00)); // the screen
+    add(5, from & 0x3FFF, part(from, std::min(end, 0x8000)));
+    add(2, std::max(from, 0x8000) & 0x3FFF, part(std::max(from, 0x8000), end));
+    for (int b = 0; b < machine->banks(); b++)
+        if (b != 2 && b != 5 && bytes_of(b)) add(b, 0, *bytes_of(b));
+    h[0x100 + 3 * (blocks - 1)] |= 0x80; // the last
+    word(h, 0x3A, blocks);
+    h.insert(h.end(), data.begin(), data.end());
+    return h;
+}
+
 /** A tape image with a BASIC loader */
 Bytes Compiler::tap() const {
     Bytes out;

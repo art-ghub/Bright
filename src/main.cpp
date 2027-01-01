@@ -25,6 +25,7 @@ usage: bright game.bri [options]
     --small            save memory: functions share equal endings, which costs 12T each time
     --report           print the cost of every function and the memory map
     --sna              write a .sna snapshot too (48K and 128K): memory without packing, for tools
+    --spg              write an .spg file too (tsconf): what the real machine loads
     --sld              write .sld and .dbg files too: they let a debugger show this source, see LANGUAGE.md
     --asm-only         write only the .asm file
 )";
@@ -60,7 +61,8 @@ static void find_prelude(const char* name) {
 
 struct Flags {
     int random = 0; // for tests
-    bool report = false, asm_only = false, small = false, sna = false, sld = false;
+    bool report = false, asm_only = false, small = false, sna = false, spg = false, sld = false;
+    bool all = false; // this is one of many machines
 };
 
 /** Print errors or warnings with their source lines */
@@ -88,9 +90,11 @@ static int build(const string& path, string base, const string& target, int ram,
     o.debug = flags.sld;
     o.random = flags.random;
     Compiler c(path, o);
+    vector<uint8_t> spg;
     try {
         c.load(src.str());
         c.compile();
+        if (flags.spg && c.machine->whole) spg = c.spg();
     } catch (CompileError& e) {
         vector<Found> found = e.all;
         if (found.empty()) found.push_back({c.cur, e.line, e.msg});
@@ -102,6 +106,7 @@ static int build(const string& path, string base, const string& target, int ram,
         return 1;
     }
     tell("warning", c.warnings);
+    if (flags.spg && !flags.all && !c.machine->whole) std::cerr << "there is no .spg for the " << c.machine->name << ", it is only for tsconf\n";
     targets = c.targets;
     if (c.target != c.first) base += "-" + c.target; // the first machine gets the plain name
     string names;
@@ -118,6 +123,7 @@ static int build(const string& path, string base, const string& target, int ram,
     write(".asm", c.asm_text());
     if (!flags.asm_only) {
         write(".z80", c.z80());
+        if (!spg.empty()) write(".spg", spg);
         if (flags.sna && c.machine->banks() <= 8) write(".sna", c.sna());
         if (!c.paged) write(".tap", c.tap());
         if (flags.sld) write(".sld", c.sld()), write(".dbg", c.dbg());
@@ -164,6 +170,7 @@ int main(int argc, char** argv) {
         else if (a == "--asm-only") flags.asm_only = true;
         else if (a == "--small") flags.small = true;
         else if (a == "--sna") flags.sna = true;
+        else if (a == "--spg") flags.spg = true;
         else if (a == "--sld") flags.sld = true;
         else if (a[0] == '-') {
             std::cerr << "unknown option " << a << "\n";
@@ -177,7 +184,8 @@ int main(int argc, char** argv) {
     const string path = fs::path(files[0]).generic_string(); // with / on Windows too
     if (base.empty()) base = fs::path(path).replace_extension().string();
     vector<string> targets;
-    if (target != "all") return build(path, base, target, ram, sets, flags, targets);
+    flags.all = target == "all";
+    if (!flags.all) return build(path, base, target, ram, sets, flags, targets);
     int code = build(path, base, "", ram, sets, flags, targets);
     for (size_t i = 1; i < targets.size() && !code; i++) {
         vector<string> same;

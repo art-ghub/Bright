@@ -42,6 +42,74 @@ def pages(z):
     return r
 
 
+def megalz(d, pos=0, limit=16384):
+    """Unpacks MegaLZ. Gives the bytes, and where the packed ones end."""
+    out, bits, left = bytearray([d[pos]]), 0, 0
+    pos += 1
+
+    def byte():
+        nonlocal pos
+        pos += 1
+        return d[pos - 1]
+
+    def get(n):
+        nonlocal bits, left
+        v = 0
+        for _ in range(n):
+            if not left:
+                bits, left = byte(), 8
+            left -= 1
+            v = v << 1 | bits >> left & 1
+        return v
+
+    def far():
+        if get(1):
+            high = get(4)
+            return 0x1100 - (high << 8) - byte()
+        return 256 - byte()
+
+    while True:
+        if get(1):
+            out.append(byte())
+            continue
+        kind = get(2)
+        if kind == 0:
+            n, back = 1, 8 - get(3)
+        elif kind == 1:
+            n, back = 2, 256 - byte()
+        elif kind == 2:
+            n, back = 3, far()
+        else:
+            w = 1
+            while not get(1):
+                w += 1
+            if w == 9:
+                return bytes(out), pos
+            assert w < 8
+            n = 2 + (1 << w) + get(w)
+            back = far()
+        assert 0 < back <= len(out)
+        for _ in range(n):
+            out.append(out[-back])
+        assert len(out) <= limit
+
+
+def spg_blocks(d):
+    """[(page, offset, bytes)] of an .spg"""
+    assert d[0x20:0x2C] == b"SpectrumProg" and d[0x2C] == 0x10
+    count, pos, r = d[0x3A] | d[0x3B] << 8, 1024, []
+    for i in range(count):
+        a, size, page = d[0x100 + 3 * i : 0x103 + 3 * i]
+        assert bool(a & 0x80) == (i == count - 1) and page < 0xE0
+        n = ((size & 31) + 1) * 512
+        b = d[pos : pos + n]
+        assert len(b) == n and size >> 6 < 2
+        r.append((page, (a & 31) * 512, megalz(b)[0] if size >> 6 else b))
+        pos += n
+    assert pos == len(d)
+    return r
+
+
 class Function:
     """What the listing says about one."""
 
@@ -51,7 +119,7 @@ class Function:
 
 class Compiler:
     def __init__(self, src, path="test.bri", target=None, sets=None, ram=None):
-        self.ram = ram
+        self.ram, self.spg = ram, False
         self.src, self.path, self.wanted, self.sets, self.small = src, path, target, dict(sets or {}), False
 
     def compile(self):
@@ -66,6 +134,7 @@ class Compiler:
             args = [BRIGHT, file, "-o", d + "/out", "--report", "--sna", "--sld", *EXTRA]
             args += ["--target", self.wanted] if self.wanted else []
             args += ["--ram", str(self.ram)] if self.ram else []
+            args += ["--spg"] if self.spg else []
             args += ["--small"] if self.small else []
             for n, v in self.sets.items():
                 args += ["--set", f"{n}={v}"]
@@ -74,6 +143,7 @@ class Compiler:
             finally:
                 if made:
                     os.unlink(file)
+            self.said = r.stderr
             said = lambda kind: [
                 (m[1], int(m[2]), m[3]) for m in re.finditer(rf"^(.*?):(\d+): {kind}: (.*)$", r.stderr, re.M)
             ]

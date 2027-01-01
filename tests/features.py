@@ -861,7 +861,7 @@ def high_banks_under_interrupts():
         ("scorpion256", (0, 1, 8, 9, 10, 13, 15)),
         ("pentagon512", (0, 1, 8, 16, 24, 21, 31)),
         ("pentagon1024", (0, 6, 8, 32, 16, 45, 63)),
-        ("tsconf", (0, 1, 8, 16, 24, 21, 31)),
+        ("tsconf", (0, 6, 32, 64, 128, 173, 223)),
         ("evo", (0, 6, 8, 32, 16, 45, 63)),
         ("scorpion1024", (0, 6, 8, 32, 16, 45, 63)),
         ("kay256", (0, 1, 8, 9, 10, 13, 15)),
@@ -925,6 +925,7 @@ def big_program_on_another_machine():
         ("kay4096", "NEEDS A KAY 4096K", ("128", "kay1024", "kay2048")),
         ("profi", "NEEDS A PROFI 1024K", ("128", "scorpion256", "pentagon1024")),
         ("evo", "NEEDS A ZX EVOLUTION", ("128", "pentagon512", "tsconf")),
+        ("tsconf", "NEEDS A ZX EVOLUTION TS", ("128", "pentagon4096", "evo", "profi", "scorpion2048", "kay4096")),
     ):
         c = compiled(
             f"target {target}\nbank 12 {{ table t: u8[1] = [3] }}\nvar x: u8 = 0\nfn main() {{ with bank 12 {{ x = t[0] }} }}"
@@ -970,7 +971,6 @@ def z80_snapshot():
         ("scorpion256", 10, 16, 0),
         ("kay256", 66, 16, 4),
         ("pentagon512", 9, 32, 0),
-        ("tsconf", 67, 32, 0),
         ("pentagon1024", 9, 64, 16),
         ("evo", 68, 64, 16),
         ("scorpion1024", 10, 64, 0),
@@ -980,6 +980,7 @@ def z80_snapshot():
         ("scorpion2048", 10, 128, 0),
         ("kay4096", 66, 256, 4),
         ("profi", 64, 64, 0),
+        ("tsconf", 67, 224, 0),
     ):
         c = compiled(
             f"target {target}\nbank {banks - 1} {{ table t: u8[3] = [$ED, $ED, 9] }}\nvar x: u8[3]\n"
@@ -1060,6 +1061,57 @@ fn main() {
 
 
 @test
+def spg_files():
+    """The format of the ZX Evolution with the TS configuration"""
+    import random
+    import compiler
+    from compiler import spg_blocks
+
+    r = random.Random(5)
+    noise = bytes(r.randrange(256) for _ in range(5000))
+    texts = [bytes(16384), noise + noise[:4400] + bytes(3000) + noise[:700] * 5, bytes(i * i >> 7 & 255 for i in range(16384)), b"\1", b"\1\1", b"ab" * 300 + noise[:512]]
+    import os, tempfile
+
+    with tempfile.TemporaryDirectory() as d:
+        src = "target tsconf\nassert BANKS == 224 && MACHINE == TSCONF\n"
+        for i, t in enumerate(texts):
+            open(f"{d}/{i}.bin", "wb").write(t[:16384])
+            src += f'bank {200 + i} {{ table t{i}: u8[_] = incbin "{i}.bin" }}\n'
+        src += "var x: u8[6]\nfn main() {\n" + "".join(f"with bank {200 + i} {{ x[{i}] = t{i}[{max(0, len(t[:16384]) - 1)}] }}\n" for i, t in enumerate(texts)) + "}"
+        open(d + "/a.bri", "w").write(src)
+        c = Compiler(src, d + "/a.bri")
+        c.compile()
+        assert ".spg" not in c.files and c.machine == "tsconf"
+        c.spg = True
+        c.compile()
+        f = c.files[".spg"]
+        memory = {b: bytearray(16384) for b in range(224)}
+        for b, at, x in spg_blocks(f):
+            memory[b][at : at + len(x)] = x
+        for b, x in compiler.pages(c.z80()).items():
+            assert memory[b] == x, b
+        found = {(b, at): x for b, at, x in spg_blocks(f)}
+        for i, t in enumerate(texts):
+            assert found[200 + i, 0] == (t[:16384] if (200 + i, 0) in found and len(found[200 + i, 0]) == len(t[:16384]) else t + bytes(-len(t) % 512)), i
+        assert found[5, 0] == bytes(6144) + b"\x38" * 768
+        assert f[0x30] | f[0x31] << 8 == c.syms["start"] and f[0x32] | f[0x33] << 8 == c.stack and f[0x34:0x38] == bytes(4)
+        e = Emu(c)
+        e.m.iy = 0
+        assert e.run(3, c.syms["finished"]) is not None and e.m.iy == 0x5C3A
+        assert list(e.peek(c.syms["_x"], 6)) == [t[:16384][-1] for t in texts]
+    c = Compiler("target 128\nfn main() { }")
+    c.spg = True
+    c.compile()
+    assert "only for tsconf" in c.said and ".spg" not in c.files
+    err("target tsconf\nbank 224 { var a: u8 }\nfn main() { }", "no bank 224 to use on the ZX Evolution TS")
+    err("target tsconf\nfn main() { out $13AF, 3 }", "desynchronise")
+    c = compiled("target tsconf\nvar n: u8 = 0\nfn main() { with bank 7 { n = 1\n flip\n n = 2\n flip\n flip } }")
+    e = Emu(c)
+    assert e.run(3, c.syms["finished"]) is not None and e.shown == 7 and e.cur == 0
+    go("assert round(atan2(1, 1) * 400) == 314 && round(atan2(0 - 1, 0) * 2000) == 0 - 3142\nfn main() { }")
+
+
+@test
 def banks_by_number():
     """with bank VARIABLE, and files and arrays that go over several banks"""
     import os, tempfile
@@ -1068,7 +1120,7 @@ def banks_by_number():
     with tempfile.TemporaryDirectory() as d:
         open(d + "/music.bin", "wb").write(data)
         data += bytes(3 * 16384 - len(data))
-        for target, flips in (("pentagon512", 0), ("scorpion1024", 1), ("kay1024", 0), ("evo", 1), ("profi", 0), ("tsconf", 0), ("pentagon1024", 1)):
+        for target, flips in (("pentagon512", 0), ("scorpion1024", 1), ("kay1024", 0), ("evo", 1), ("profi", 0), ("tsconf", 1), ("pentagon1024", 1)):
             src = f"""target {target}
 bank 16..19 {{ table music: u8[_] = incbin "music.bin" }}
 bank 24..30 {{

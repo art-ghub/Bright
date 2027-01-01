@@ -15,7 +15,7 @@ const BUILTIN = {
     key: "key(NAME): is the key pressed", word: "word(hi, lo): a u16 of two bytes", ptr: "ptr(address)", high: "high(v): the upper byte", low: "low(v): the lower byte",
     abs: "abs(x)", distance: "distance(a, b): the difference of two u8, whichever is bigger", pop: "pop(): a word from the stack block", fill: "fill(address, count, value)",
     copy: "copy(to, from, count)", sizeof: "sizeof(type or variable)", len: "len(array or enum)", sin: "sin(x), at compile time", cos: "cos(x), at compile time",
-    min: "min(a, b), at compile time", max: "max(a, b), at compile time", round: "round(x), at compile time", int: "int(x), at compile time", pow: "pow(a, b), at compile time",
+    min: "min(a, b), at compile time", max: "max(a, b), at compile time", round: "round(x), at compile time", int: "int(x), at compile time", pow: "pow(a, b), at compile time", atan2: "atan2(y, x), at compile time",
 }
 
 /** Help for words that are not functions */

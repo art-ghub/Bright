@@ -215,7 +215,7 @@
       "patterns": [
         {
           "name": "support.function.bright",
-          "match": "\\b(?:scr|cell|attr|back_scr|back_cell|back_attr|key|word|ptr|high|low|abs|distance|pop|fill|copy|cls|sin|cos|min|max|round|int|pow|len|sizeof|ink|paper|rnd)\\b(?=\\s*\\()"
+          "match": "\\b(?:scr|cell|attr|back_scr|back_cell|back_attr|key|word|ptr|high|low|abs|distance|pop|fill|copy|cls|sin|cos|min|max|round|int|pow|atan2|len|sizeof|ink|paper|rnd)\\b(?=\\s*\\()"
         },
         {
           "name": "entity.name.function.call.bright",

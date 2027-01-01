@@ -21,6 +21,8 @@ Then open `examples/ship48.z80` in an emulator. `examples/banks.bri` builds for 
 
     build/bright examples/banks.bri --target all
 
+`examples/tunnel.bri` is for the ZX Evolution with the TS configuration: it keeps 192 pictures in 3 megabytes and shows 50 a second.
+
 Two whole games, each with its own `README.md` and `build.sh`:
 
 - `examples/Glim`: a puzzle platformer for the 48K
@@ -51,7 +53,7 @@ To work on the extension itself, link it instead: `ln -s "$PWD/vscode" ~/.vscode
 | `layout` | peephole, sharing code, placing everything in memory |
 | `timing` | `exact` and `wait until`: measures the finished code and adds waiting |
 | `z80asm` | the assembler |
-| `output` | .asm, .map, .z80, .tap, .sna, .sld, .dbg, the report |
+| `output` | .asm, .map, .z80, .spg, .tap, .sna, .sld, .dbg, the report |
 
 The search compiles each function thousands of times, so `codegen` has to stay fast: names, types and instructions exist once and are compared by address, and nodes of the tree are never freed one by one.
 

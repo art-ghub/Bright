@@ -127,7 +127,7 @@
                     "type": "string",
                     "default": "",
                     "scope": "machine-overridable",
-                    "description": "The program that Run opens the .z80 file with. Empty: the one the system opens such files with."
+                    "description": "The program that Run opens the .z80 or .spg file with. Empty: the one the system opens such files with."
                 },
                 "bright.port": {
                     "type": "number",

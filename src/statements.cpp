@@ -1043,6 +1043,7 @@ void FnGen::setbank(int n, int old) {
         }
         pageout(("$" + hex(m.ports[i].address)).c_str());
     }
+    if (m.whole) return;
     emit("ld a,(port_7ffd)");
     if (n != UNKNOWN) {
         emit("and " + fmt(m.port_keep()));
@@ -1081,6 +1082,12 @@ void FnGen::mapbank() {
     };
     for (size_t i = 0; i < m.ports.size(); i++) {
         if (!m.pages(i)) continue;
+        if (m.whole) {
+            emit(now);
+            send(m.port_copy(i), m.ports[i].address);
+            if (keep) emit("pop bc");
+            return;
+        }
         gather(8 * int(i) + 8, false);
         if (m.ports[i].base) emit("or " + fmt(m.ports[i].base));
         send(m.port_copy(i), m.ports[i].address);
@@ -1137,7 +1144,10 @@ void FnGen::s_flip() {
     if (!C.machine->banks()) err("flip needs \"target 128\" or a bigger machine");
     auto go = [&] {
         em("ld a,(port_7ffd)", "xor 8", "ld (port_7ffd),a");
-        pageout();
+        if (C.machine->whole) { // $7FFD would change the bank too. This one is the number of the bank that is shown: 5 or 7
+            em("rrca", "rrca", "and 2", "or 5");
+            pageout("$01AF");
+        } else pageout();
         em("ld a,(back_hi)", "xor $80", "ld (back_hi),a");
     };
     if (C.isr_flips && mode == Mode::MAIN) masked(go);

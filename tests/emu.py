@@ -18,6 +18,7 @@ class Emu:
         s.port1 = 4 if s.machine.startswith("kay") else 0  # as in the .z80 file
         s.t128 = s.machine != "48"
         s.banks = [bytearray(16384) for _ in range(256)]
+        s.shown, s.page3 = 5, 0  # of the TS configuration
         s.port2 = 0  # $DFFD of those that have another one too
         s.eff7 = 0xFB  # bit 2 is 0 after a reset
         f = c.bytes["fixed"]
@@ -55,6 +56,15 @@ class Emu:
         s.ports.append((port, v))
         m, high = s.machine, None
         if m == "48":
+            return
+        if m == "tsconf" and port & 0xFF == 0xAF:  # registers
+            if port == 0x13AF:
+                s.page3 = v
+                s.map_bank(v)
+            elif port == 0x01AF:
+                s.shown = v
+            else:
+                assert port == 0x20AF  # the speed: not here
             return
         if m.startswith("scorpion"):
             if port & 0xC027 == 0x0025:
@@ -109,7 +119,10 @@ class Emu:
             v, high = s.port7, 0
             if m == "evo":
                 high = (v & (0xE0 if big else 0)) >> 2
-            elif m == "tsconf" or m.startswith("pentagon") and m != "pentagon128":
+            elif m == "tsconf":
+                s.shown = 7 if v & 8 else 5
+                high = (v & 0xC0) >> 3
+            elif m.startswith("pentagon") and m != "pentagon128":
                 high = (v & 0xC0) >> 3 | (v & 0x20 if big else 0) | (s.port2 & more) << 6
         s.map_bank(s.port7 & 7 | high)
 

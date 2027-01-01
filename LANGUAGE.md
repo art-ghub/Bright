@@ -100,7 +100,7 @@ assert sizeof(Enemy) == 4
 assert len(tune) < 256, "the tune is too long for a u8 index"
 ```
 
-`table` is read-only. Compile-time functions: `sin cos abs min max round int pow len sizeof` (of a type or a variable), plus `scr`, `cell`, `attr`, `ink` and `paper` with constant arguments. Two also work on values that are not constant: `abs(x)` of an `i8`, and `distance(a, b)`, the difference of two `u8` whichever is bigger.
+`table` is read-only. Compile-time functions: `sin cos abs min max round int pow atan2 len sizeof` (of a type or a variable), plus `scr`, `cell`, `attr`, `ink` and `paper` with constant arguments. Two also work on values that are not constant: `abs(x)` of an `i8`, and `distance(a, b)`, the difference of two `u8` whichever is bigger.
 
 A local that never changes costs nothing: a number becomes a constant, and a pointer to something with a fixed address, like `var boss: Enemy* = &enemies[3]`, makes `boss.x` as fast as a global.
 
@@ -440,7 +440,7 @@ ram 512                          // it needs at least 512K
 | `profi` | Profi | 1024 | 69888 | 224 | 12580 |
 | `atm2` | ATM Turbo 2, 2+ | 128 | 69888 | 224 | 14395 |
 | `evo` | ZX Evolution, base configuration | 1024 | 71680 | 224 | 17990 |
-| `tsconf` | ZX Evolution, TS configuration | 512 | 71680 | 224 | 17990 |
+| `tsconf` | ZX Evolution, TS configuration | 4096 | 71680 | 224 | 17990 |
 
 **`ram`** says how much memory the program needs. Each machine is built with its smallest size that is big enough: `ram 512` is a Pentagon 512K, but a Scorpion 1024K, because there is none with 512K. A program without the line gets the smallest size of each machine. It is an error if a machine has no size that is big enough.
 
@@ -461,9 +461,10 @@ All get a `.z80` file, the 48K also a `.tap`.
     bright game.bri --set DEBUG=1           # changes "const DEBUG = 0" of the source
     bright game.bri --small                 # functions share equal endings: smaller, 12T for each jump
     bright game.bri --sna                   # game.sna too, for tools that want the memory without packing
+    bright game.bri --spg                   # game.spg too, for a ZX Evolution with the TS configuration
     bright game.bri --sld                   # game.sld and game.dbg too, for a debugger: see "Debugging in VS Code"
 
-`BANKS` (the memory divided by 16K, 0 on the 48K) and `MACHINE` (`SPECTRUM48`, `SPECTRUM128`, `PENTAGON`, `SCORPION` and so on, the targets in capitals) are constants. An `if` on them inside a function costs nothing: only the branch that applies is compiled. For declarations there is `when`:
+`BANKS` (the memory divided by 16K, 0 on the 48K, 224 on the `tsconf`) and `MACHINE` (`SPECTRUM48`, `SPECTRUM128`, `PENTAGON`, `SCORPION` and so on, the targets in capitals) are constants. An `if` on them inside a function costs nothing: only the branch that applies is compiled. For declarations there is `when`:
 
 ```
 when BANKS > 8 {
@@ -477,7 +478,8 @@ when BANKS > 8 {
 - A name with the size, like `pentagon512`, also works in the `target` line. The `ram` line does not change it. So `target pentagon512, scorpion256` needs no `ram`.
 - `128` is the Sinclair 128K and the +2. All other machines of the table run such programs too, because they page the first 8 banks the same way. `plus3`, `atm2` and a `pentagon` with 128K are only for programs that use `exact`, `wait until` or the constants for timing, or a budget that has to match a frame.
 - `plus3` is also for the +2A. Its modes with RAM at 0 are not supported. The ATM has more banks than 8, but only TR-DOS can reach them.
-- `evo` is the ZX Evolution with the base configuration, which pages like a Pentagon 1024K but numbers the banks in another order. `tsconf` is the one with the TS configuration; 32 of its 256 banks can be used.
+- `evo` is the ZX Evolution with the base configuration, which pages like a Pentagon 1024K but numbers the banks in another order. `tsconf` is the one with the TS configuration. 224 of its 256 banks can be used; the system needs the others.
+- `--spg` writes an `.spg` too. That is what the real machine loads, and emulators of it. Its banks are packed with MegaLZ where that saves something. The program starts at 3.5 MHz with bank 0 mapped. The special ports of the machine are there for `out`: `out $20AF, 2` is 14 MHz, and `out $01AF, bank` shows a bank as the screen. `examples/tunnel.bri` uses both.
 - `when` takes constants declared outside it. `else when` works. Inside can be anything except `target` and `ram`, also `import` and `memory`.
 - The part that is not chosen must still be correct syntax, but its files are not opened and its banks need not exist.
 - 48K and 128K programs have different layouts (see [Memory map](#memory-map)), so a program for both needs two `memory` blocks, each in a `when`, if it has any.
@@ -492,7 +494,7 @@ when BANKS > 8 {
   | `pentagon` | `$7FFD` bit 6 | `$7FFD` bit 7 | `$7FFD` bit 5 | `$DFFD` bit 0 | `$DFFD` bit 1 |
   | `evo` | `$7FFD` bit 5 | `$7FFD` bit 6 | `$7FFD` bit 7 | | |
   | `profi` | `$DFFD` bit 0 | `$DFFD` bit 1 | `$DFFD` bit 2 | | |
-  | `tsconf` | `$7FFD` bit 6 | `$7FFD` bit 7 | | | |
+  | `tsconf` | port `$13AF` has the whole number, `$7FFD` is not used | | | | |
 
   On a Pentagon with 1024K or more and on the `evo`, the program writes `$10` to port `$EFF7` first to allow more than 512K. The pages of the `.z80` file have the same numbers as the banks.
 - The `.z80` format has no numbers for the KAY, the Profi, the ATM and the ZX Evolution. The files use 64 to 68, which not every emulator knows. If yours does not, choose the machine there yourself.

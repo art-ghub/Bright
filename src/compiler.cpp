@@ -28,7 +28,7 @@ const vector<Machine> MACHINES = {
     {"profi", "Profi 1024K", 6, 1024, 69888, 224, 12580, 64, {8 + 0, 8 + 1, 8 + 2}, {{0xDFFD, 0}}},
     {"atm2", "ATM Turbo 2", 2, 128, 69888, 224, 14395, 65}, // other banks can be reached only from TR-DOS
     {"evo", "ZX Evolution", 7, 1024, 71680, 224, 17990, 68, {5, 6, 7}, {}, false, true},
-    {"tsconf", "ZX Evolution TS", 8, 512, 71680, 224, 17990, 67, {6, 7}},
+    {"tsconf", "ZX Evolution TS", 8, 4096, 71680, 224, 17990, 67, {8 + 3, 8 + 4, 8 + 5, 8 + 6, 8 + 7}, {{0x13AF, 0}}, false, false, true},
 };
 
 string Machine::port_copy(size_t port) const { return "port_" + lower(hex(ports[port].address)); }
@@ -718,11 +718,11 @@ int Compiler::bit_mask(Sym bits, Sym f, FnGen* gen, int line) {
 
 /** A call of a function that works at compile time, with constant arguments */
 Val Compiler::builtin(const Node* e, FnGen* gen) {
-    enum F { SIN, COS, ABS, MIN, MAX, ROUND, INT, POW, INK, PAPER, WORD, U8, HIGH, LOW, U16, I8, SCR, CELL, ATTR, LEN, SIZEOF };
+    enum F { SIN, COS, ABS, MIN, MAX, ROUND, INT, POW, ATAN2, INK, PAPER, WORD, U8, HIGH, LOW, U16, I8, SCR, CELL, ATTR, LEN, SIZEOF };
     static const std::unordered_map<Sym, F> all = [] {
         std::unordered_map<Sym, F> m;
         int i = 0;
-        for (const char* n : {"sin", "cos", "abs", "min", "max", "round", "int", "pow", "ink", "paper", "word", "u8", "high", "low", "u16", "i8", "scr", "cell", "attr", "len", "sizeof"})
+        for (const char* n : {"sin", "cos", "abs", "min", "max", "round", "int", "pow", "atan2", "ink", "paper", "word", "u8", "high", "low", "u16", "i8", "scr", "cell", "attr", "len", "sizeof"})
             m[sym(n)] = F(i++);
         return m;
     }();
@@ -776,6 +776,7 @@ Val Compiler::builtin(const Node* e, FnGen* gen) {
             }
             return Val::real(std::pow(x[0].num(), x[1].num()));
         }
+        case ATAN2: return need(2), Val::real(std::atan2(x[0].num(), x[1].num()));
         case INK: return need(1), x[0];
         case PAPER: return need(1, true), Val::of(x[0].i * 8);
         case WORD: return need(2, true), Val::of((x[0].i & 255) << 8 | (x[1].i & 255));

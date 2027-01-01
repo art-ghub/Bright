@@ -5,6 +5,7 @@ __pycache__/
 # what the compiler writes
 /examples/**/*.asm
 /examples/**/*.z80
+/examples/**/*.spg
 /examples/**/*.tap
 /examples/**/*.sna
 /examples/**/*.sld

@@ -444,6 +444,7 @@ Lines Compiler::memory_check() {
     bool other = machine->pages(0);
     auto set = [&](int bank) -> Code {
         Code c;
+        if (machine->whole) return {"ld bc,$" + hex(machine->ports[0].address), "ld a," + fmt(bank), "out (c),a"};
         if (!other) return {"ld a," + fmt(0x10 | machine->port_bits(bank)), "out (c),a"};
         for (size_t i = 0; i < machine->ports.size(); i++)
             more(c, {"ld b," + fmt(machine->ports[i].address >> 8), "ld a," + fmt(machine->port_value(i, bank)), "out (c),a"});
@@ -452,7 +453,7 @@ Lines Compiler::memory_check() {
     };
     // port $EFF7: bit 2 is 0, allow more than 128K. Bit 4 is 1, normal speed
     if (machine->unlocks) begin = {"ld a,$10", "ld bc,$EFF7", "out (c),a"};
-    begin.push_back(other ? "ld c,$FD" : "ld bc,$7FFD");
+    if (!machine->whole) begin.push_back(other ? "ld c,$FD" : "ld bc,$7FFD");
     bank0 = set(0);
     for (size_t i = 0; i < machine->bits.size(); i++) tests.push_back(set(8 << i));
     add({"ld hl,$C000"});
@@ -491,6 +492,7 @@ void Compiler::layout() {
     auto add = [&](const string& s) { fixed.push_back(I(s)); };
     add("di");
     add("ld sp,$" + hex(stack));
+    if (machine->whole) add("ld iy,$5C3A"); // an .spg does not set it, and the interrupt of the ROM needs it
     if (irq)
         for (const string& s : {"ld hl,$" + hex(pg, 2) + "00", "ld de,$" + hex(pg, 2) + "01", string("ld bc,256"), "ld (hl),$" + hex(vb, 2), string("ldir"), string("ld a,$C3"),
                                 "ld ($" + hex(vb * 257) + "),a", "ld hl," + irq->label, "ld ($" + hex(vb * 257 + 1) + "),hl", "ld a,$" + hex(pg, 2), string("ld i,a"), string("im 2")})

@@ -8,7 +8,7 @@ const vscode = require("vscode")
 const PLATFORMS = {
     48: [[48], "Spectrum 48K"], 128: [[128], "Spectrum 128K"], plus3: [[128], "Spectrum +3"],
     pentagon: [[128, 512, 1024, 2048, 4096], "Pentagon"], scorpion: [[256, 1024, 2048], "Scorpion"], kay: [[256, 1024, 2048, 4096], "KAY"],
-    profi: [[1024], "Profi 1024K"], atm2: [[128], "ATM Turbo 2"], evo: [[1024], "ZX Evolution"], tsconf: [[512], "ZX Evolution TS"],
+    profi: [[1024], "Profi 1024K"], atm2: [[128], "ATM Turbo 2"], evo: [[1024], "ZX Evolution"], tsconf: [[4096], "ZX Evolution TS"],
 }
 const machine = (t, size) => {
     const [sizes, name] = PLATFORMS[t]
@@ -16,7 +16,7 @@ const machine = (t, size) => {
 }
 const ALL = Object.keys(PLATFORMS).flatMap(t => PLATFORMS[t][0].map(size => machine(t, size)))
 const LOADS = ["48", "128"] // what DeZog can load; for others the emulator opens the file
-const OUTPUT = [".asm", ".z80", ".tap", ".sna", ".sld", ".dbg", ".map"]
+const OUTPUT = [".asm", ".z80", ".spg", ".tap", ".sna", ".sld", ".dbg", ".map"]
 const DEZOG = "maziac.dezog"
 
 const settings = file => vscode.workspace.getConfiguration("bright", file ? vscode.Uri.file(file) : undefined)
@@ -46,6 +46,9 @@ function builds(text) {
 
 /** Where the output goes, without the extension: the first machine gets the plain name */
 const base = (main, target, all) => main.replace(/\.[^.\\/]*$/, "") + (target === all[0] ? "" : "-" + target)
+
+/** The file for an emulator: what the option --spg asks for comes first */
+const image = b => b.base + (b.target === "tsconf" && b.args.includes("--spg") ? ".spg" : ".z80")
 
 /** All files the compiler may have made from this one that are there now */
 function made(main) {
@@ -167,7 +170,7 @@ class Project {
         const code = await this.finished(this.tasks.task(d, folder || vscode.TaskScope.Workspace, "build " + path.basename(main)))
         if (code === 0) {
             vscode.window.setStatusBarMessage(`$(check) ${path.basename(main)} is built`, 3000)
-            return { main, all, target, name, base: base(main, target, all) }
+            return { main, all, target, name, args: d.args, base: base(main, target, all) }
         }
         vscode.commands.executeCommand("workbench.actions.view.problems")
         return undefined
@@ -202,7 +205,7 @@ class Project {
 
     async run() {
         const b = await this.build()
-        if (b) await this.open(b.base + ".z80")
+        if (b) await this.open(image(b))
     }
 
     async debug() {
@@ -213,10 +216,10 @@ class Project {
         const b = await this.build()
         if (!b) return
         if (!LOADS.includes(b.target)) {
-            const text = `DeZog cannot load a program for the ${b.name}. Open ${path.basename(b.base)}.z80 in the emulator, then connect.`
+            const text = `DeZog cannot load a program for the ${b.name}. Open ${path.basename(image(b))} in the emulator, then connect.`
             let answer = await vscode.window.showInformationMessage(text, "Open", "Connect")
             if (answer === "Open") {
-                await this.open(b.base + ".z80")
+                await this.open(image(b))
                 answer = await vscode.window.showInformationMessage("Connect once the program runs in the emulator.", "Connect")
             }
             if (answer !== "Connect") return

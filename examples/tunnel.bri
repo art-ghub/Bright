@@ -1,0 +1,157 @@
+// A tunnel at 50 pictures a second, for the ZX Evolution with the TS configuration.
+//
+//   bright examples/tunnel.bri --spg      tunnel.z80, and tunnel.spg for the real machine
+//
+// Even at 14 MHz the Z80 needs about four frames for one picture. So it works each one out only once
+// and keeps it in a bank of its own: 192 pictures, 3 megabytes. You see them as they are made. From then
+// on nothing is calculated or copied any more, because this machine can show any bank as the screen.
+//
+// SPACE plays it backwards.
+
+target tsconf
+
+const PI = 3.14159265
+const PICTURES = 192    // in one turn: a multiple of 32, and not more than 208
+const WIDE = 96         // the maps of the tunnel are larger than the picture, so that it can sway.
+const HIGH = 72         // The picture has 64 by 48 dots, each of 4 by 4 pixels
+
+// For every dot of the maps: how deep the wall is that one sees there, and in what direction
+bank 8 {
+    table depth: u8[WIDE * HIGH] = |i| min(255, 1500 / pow(pow(i % WIDE - 47.5, 2) + pow(int(i / WIDE) - 35.5, 2), 0.5))
+    table angle: u8[WIDE * HIGH] = |i| round(atan2(int(i / WIDE) - 35.5, i % WIDE - 47.5) * 128 / PI) & 255
+}
+
+// One picture in each bank, as on the screen: pixels, then colours
+bank 16..224 { var picture: u8[6912] }
+
+// ---- what the wall looks like
+
+// The brightness is the sum of two waves. What is far away is darker.
+table rings: u8[256] aligned = |i| round(6 + 6 * sin(i * PI / 16))
+table stripes: u8[256] aligned = |i| round(5 + 5 * sin(i * PI * 12 / 128))
+table light: u8[256] aligned = |i| 29 - min(29, max(0, int((i - 30) / 7)))
+
+// Two dots next to each other share a byte, each has 16 shades
+table right_dot: u8[256] aligned = |i| min(15, max(0, i - 31))
+table left_dot: u8[256] aligned = |i| min(15, max(0, i - 31)) * 16
+
+// The eight pixels of such a pair in each of its four lines: a pixel is set if the shade is above its number
+table line0: u8[256] aligned = |i| (i >> 4 > 0) << 7 | (i >> 4 > 8) << 6 | (i >> 4 > 2) << 5 | (i >> 4 > 10) << 4 | (i & 15 > 0) << 3 | (i & 15 > 8) << 2 | (i & 15 > 2) << 1 | (i & 15 > 10)
+table line1: u8[256] aligned = |i| (i >> 4 > 12) << 7 | (i >> 4 > 4) << 6 | (i >> 4 > 14) << 5 | (i >> 4 > 6) << 4 | (i & 15 > 12) << 3 | (i & 15 > 4) << 2 | (i & 15 > 14) << 1 | (i & 15 > 6)
+table line2: u8[256] aligned = |i| (i >> 4 > 3) << 7 | (i >> 4 > 11) << 6 | (i >> 4 > 1) << 5 | (i >> 4 > 9) << 4 | (i & 15 > 3) << 3 | (i & 15 > 11) << 2 | (i & 15 > 1) << 1 | (i & 15 > 9)
+table line3: u8[256] aligned = |i| (i >> 4 > 15) << 7 | (i >> 4 > 7) << 6 | (i >> 4 > 13) << 5 | (i >> 4 > 5) << 4 | (i & 15 > 15) << 3 | (i & 15 > 7) << 2 | (i & 15 > 13) << 1 | (i & 15 > 5)
+
+// Red, yellow, green, cyan, blue and magenta around the tunnel: each of the three colours is on in half of it
+table hue: u8[256] aligned = |i| BRIGHT | (int(i * 6 / 256 + 1) % 6 < 3) * RED | (int(i * 6 / 256 + 5) % 6 < 3) * GREEN | (int(i * 6 / 256 + 3) % 6 < 3) * BLUE
+
+// Where the picture is in the maps
+table sway_x: u8[PICTURES] = |i| round(16 + 15 * sin(i * 2 * PI / PICTURES))
+table sway_y: u8[PICTURES] = |i| round(12 + 11 * sin(i * 4 * PI / PICTURES))
+table turned: u8[PICTURES] = |i| round(i * 256 / PICTURES) & 255
+
+// ---- making a picture. Only one bank is there at a time, so it goes through ordinary memory
+
+var pairs: u8[32 * 48]
+var colours: u8[32 * 24]
+var ahead: u8           // how far this picture is in the tunnel
+var turn: u8            // and how far it is turned
+
+inline fn shade(d: u8*, a: u8*) -> u8 {
+    var far: u8 = *d
+    return light[far] + rings[u8(far + ahead)] + stripes[u8(*a + turn)]
+}
+
+fn row_of_pairs(d: u8*, a: u8*, to: u8*) {
+    repeat 32 {
+        var i: u8 = shade(d, a)
+        *to = left_dot[i]
+        d += 1
+        a += 1
+        i = shade(d, a)
+        *to |= right_dot[i]
+        d += 1
+        a += 1
+        to += 1
+    }
+}
+
+fn row_of_colours(a: u8*, to: u8*) {
+    repeat 32 {
+        *to = hue[u8(*a - turn)]
+        a += 2
+        to += 1
+    }
+}
+
+fn calculate(n: u8) {
+    ahead = n * 2
+    turn = turned[n]
+    with bank 8 {
+        var at: u16 = u16(sway_y[n]) * WIDE + sway_x[n]
+        for row in 0..48 {
+            row_of_pairs(&depth + at, &angle + at, &pairs + u16(row) * 32)
+            if row & 1 == 0 { row_of_colours(&angle + at, &colours + u16(row) * 16) }
+            at += WIDE
+        }
+    }
+}
+
+fn store(n: u8) {
+    with bank picture.bank + n {
+        var from: u8* = &pairs
+        for row in 0..48 {
+            var to: u8* = &picture + (scr(0, row * 4) - $4000)
+            repeat 32 {
+                var pair: u8 = *from
+                var p: u8* = to
+                *p = line0[pair]
+                p += 256
+                *p = line1[pair]
+                p += 256
+                *p = line2[pair]
+                p += 256
+                *p = line3[pair]
+                from += 1
+                to += 1
+            }
+        }
+        copy(&picture + 6144, &colours, 768)
+    }
+}
+
+// ---- the show
+
+// Ports of this machine
+const VIDEO_PAGE = $01AF    // the number of the bank that is shown
+const SYSTEM = $20AF        // the speed: 0 is 3.5 MHz, 1 is 7 and 2 is 14
+
+interrupt fn frame() { }
+
+fn main() {
+    cls(ink(WHITE))
+    border BLACK
+    print "CALCULATING 192 PICTURES" at 4, 9 colour YELLOW | BRIGHT
+    print "THE FIRST TURN IS SLOW," at 4, 12
+    print "THEN ALL ARE IN MEMORY" at 5, 14
+    repeat 150 { wait frame }   // time to read it
+    out SYSTEM, 2
+    for n in 0..PICTURES {
+        calculate(n)
+        store(n)
+        wait frame
+        out VIDEO_PAGE, picture.bank + n
+    }
+    out SYSTEM, 0           // that is plenty now
+    var n: u8 = 0
+    loop {
+        wait frame
+        out VIDEO_PAGE, picture.bank + n
+        if key(SPACE) {
+            if n == 0 { n = PICTURES }
+            n -= 1
+        } else {
+            n += 1
+            if n == PICTURES { n = 0 }
+        }
+    }
+}
