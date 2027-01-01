@@ -171,7 +171,7 @@ struct Glyphs { // letters of a font, side by side
 enum class Layout : uint8_t { NO, ALIGN, SPLIT };
 
 struct Decl {
-    enum K : uint8_t { FN, GLOBAL, CONST, SPRITE, FONT, STRUCT, ENUM, BITS, TARGET, WHEN, IMPORT, MEMORY, ASSERT } k;
+    enum K : uint8_t { FN, GLOBAL, CONST, SPRITE, FONT, STRUCT, ENUM, BITS, TARGET, RAM, WHEN, IMPORT, MEMORY, ASSERT } k;
     int line = 0;
     Sym n = nullptr;
     const SrcFile* file = nullptr;

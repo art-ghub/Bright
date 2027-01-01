@@ -4,17 +4,44 @@ const fs = require("fs")
 const path = require("path")
 const vscode = require("vscode")
 
-const MACHINES = { 48: "Spectrum 48K", 128: "Spectrum 128K", pentagon128: "Pentagon 128K", scorpion256: "Scorpion 256K", pentagon512: "Pentagon 512K", pentagon1024: "Pentagon 1024K" }
+// As in the compiler: the sizes of each, in K, and the name
+const PLATFORMS = {
+    48: [[48], "Spectrum 48K"], 128: [[128], "Spectrum 128K"], plus3: [[128], "Spectrum +3"],
+    pentagon: [[128, 512, 1024, 2048, 4096], "Pentagon"], scorpion: [[256, 1024, 2048], "Scorpion"], kay: [[256, 1024, 2048, 4096], "KAY"],
+    profi: [[1024], "Profi 1024K"], atm2: [[128], "ATM Turbo 2"], evo: [[1024], "ZX Evolution"], tsconf: [[512], "ZX Evolution TS"],
+}
+const machine = (t, size) => {
+    const [sizes, name] = PLATFORMS[t]
+    return sizes.length > 1 ? { key: t + size, name: `${name} ${size}K`, platform: t, size, first: size === sizes[0] } : { key: t, name, platform: t, size, first: true }
+}
+const ALL = Object.keys(PLATFORMS).flatMap(t => PLATFORMS[t][0].map(size => machine(t, size)))
 const LOADS = ["48", "128"] // what DeZog can load; for others the emulator opens the file
 const OUTPUT = [".asm", ".z80", ".tap", ".sna", ".sld", ".dbg", ".map"]
 const DEZOG = "maziac.dezog"
 
 const settings = file => vscode.workspace.getConfiguration("bright", file ? vscode.Uri.file(file) : undefined)
 
-/** The machines a source is for. The first is the default. */
-function targets(text) {
-    const m = /^[ \t]*target[ \t]+(\w+(?:[ \t]*,[ \t]*\w+)*)/m.exec(text)
-    return m ? m[1].split(",").map(x => x.trim()) : ["48"]
+/** What a source is built for: [{ target, name }]. The first is the default. The compiler works it out the same way. */
+function builds(text) {
+    const list = w => {
+        const m = RegExp(`^[ \\t]*${w}[ \\t]+(\\w+(?:[ \\t]*,[ \\t]*\\w+)*)`, "m").exec(text)
+        return m && m[1].split(",").map(x => x.trim())
+    }
+    const sizes = (list("ram") || []).map(Number), found = new Map()
+    for (const t of list("target") || ["48"]) {
+        let here
+        if (PLATFORMS[t]) {
+            const all = PLATFORMS[t][0]
+            const fit = sizes.length ? sizes.map(n => all.find(x => x >= n)).filter(x => x) : [all[0]]
+            here = [...new Set(fit)].map(n => machine(t, n))
+            here = here.map(m => ({ key: m.key, name: m.name, target: here.length > 1 ? m.key : t }))
+        } else {
+            const m = ALL.find(x => x.platform + x.size === t)
+            here = [{ key: m ? m.key : t, name: m ? m.name : t, target: t }]
+        }
+        for (const { key, name, target } of here) if (!found.has(key)) found.set(key, { target, name })
+    }
+    return [...found.values()]
 }
 
 /** Where the output goes, without the extension: the first machine gets the plain name */
@@ -22,7 +49,7 @@ const base = (main, target, all) => main.replace(/\.[^.\\/]*$/, "") + (target ==
 
 /** All files the compiler may have made from this one that are there now */
 function made(main) {
-    const names = ["", ...Object.keys(MACHINES).map(t => "-" + t)].flatMap(t => OUTPUT.map(x => main.replace(/\.[^.\\/]*$/, "") + t + x))
+    const names = ["", ...new Set([...ALL.map(m => m.key), ...ALL.map(m => m.platform), ...ALL.map(m => m.platform + m.size)])].map(t => t && "-" + t).flatMap(t => OUTPUT.map(x => main.replace(/\.[^.\\/]*$/, "") + t + x))
     return names.filter(x => fs.existsSync(x))
 }
 
@@ -101,9 +128,10 @@ class Project {
 
     /** The machines of a program, and the one that is chosen */
     machines(main) {
-        const all = targets(this.navigation.index.file(main).source)
+        const list = builds(this.navigation.index.file(main).source), all = list.map(x => x.target)
         const chosen = this.state.get("machine " + main)
-        return { all, target: all.includes(chosen) ? chosen : all[0] }
+        const target = all.includes(chosen) ? chosen : all[0]
+        return { list, all, target, name: (list.find(x => x.target === target) || {}).name || "" }
     }
 
     show() {
@@ -111,7 +139,7 @@ class Project {
         const all = e && e.document.languageId === "bright" ? this.mains() : []
         if (all.length !== 1) return this.status.hide()
         const m = this.machines(all[0])
-        this.status.text = "$(chip) " + (MACHINES[m.target] || m.target)
+        this.status.text = "$(chip) " + m.name
         this.status.tooltip = `Bright: the machine ${path.basename(all[0])} is built for`
         this.status.show()
     }
@@ -119,9 +147,9 @@ class Project {
     async machine() {
         const main = await this.main()
         if (!main) return
-        const { all, target } = this.machines(main)
-        const items = all.map(t => ({ label: MACHINES[t] || t, description: t === target ? "current" : "", t }))
-        const pick = await vscode.window.showQuickPick(items, { placeHolder: `Machine for ${path.basename(main)}. The line "target" in it has the list.` })
+        const { list, target } = this.machines(main)
+        const items = list.map(x => ({ label: x.name, description: x.target === target ? "current" : "", t: x.target }))
+        const pick = await vscode.window.showQuickPick(items, { placeHolder: `Machine for ${path.basename(main)}. The lines "target" and "ram" in it have the list.` })
         if (pick) await this.state.update("machine " + main, pick.t)
         this.show()
     }
@@ -132,14 +160,14 @@ class Project {
         if (!main) return undefined
         if (!(await vscode.workspace.saveAll(false))) return undefined
         this.navigation.refresh()
-        const { all, target } = this.machines(main)
+        const { all, target, name } = this.machines(main)
         const d = { type: "bright", file: main, args: settings(main).get("args") || [] }
         if (target !== all[0]) d.target = target
         const folder = vscode.workspace.getWorkspaceFolder(vscode.Uri.file(main))
         const code = await this.finished(this.tasks.task(d, folder || vscode.TaskScope.Workspace, "build " + path.basename(main)))
         if (code === 0) {
             vscode.window.setStatusBarMessage(`$(check) ${path.basename(main)} is built`, 3000)
-            return { main, all, target, base: base(main, target, all) }
+            return { main, all, target, name, base: base(main, target, all) }
         }
         vscode.commands.executeCommand("workbench.actions.view.problems")
         return undefined
@@ -185,7 +213,7 @@ class Project {
         const b = await this.build()
         if (!b) return
         if (!LOADS.includes(b.target)) {
-            const text = `DeZog cannot load a program for the ${MACHINES[b.target] || b.target}. Open ${path.basename(b.base)}.z80 in the emulator, then connect.`
+            const text = `DeZog cannot load a program for the ${b.name}. Open ${path.basename(b.base)}.z80 in the emulator, then connect.`
             let answer = await vscode.window.showInformationMessage(text, "Open", "Connect")
             if (answer === "Open") {
                 await this.open(b.base + ".z80")
@@ -207,7 +235,7 @@ class Project {
     }
 
     async create() {
-        const machine = await vscode.window.showQuickPick(Object.entries(MACHINES).map(([t, label]) => ({ label, t })), { title: "New Bright project (1/3)", placeHolder: "Machine" })
+        const machine = await vscode.window.showQuickPick(ALL.map(m => ({ label: m.name, m })), { title: "New Bright project (1/3)", placeHolder: "Machine" })
         if (!machine) return
         const name = await vscode.window.showInputBox({
             title: "New Bright project (2/3)", prompt: "Name of the project", value: "game",
@@ -218,7 +246,7 @@ class Project {
         if (!parent) return
         const root = path.join(parent[0].fsPath, name)
         if (fs.existsSync(root) && fs.readdirSync(root).length) throw Error(`${root} exists and is not empty`)
-        for (const [file, text] of Object.entries(template(name, machine.t))) {
+        for (const [file, text] of Object.entries(template(name, machine.m))) {
             fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true })
             fs.writeFileSync(path.join(root, file), text)
         }
@@ -228,12 +256,13 @@ class Project {
 }
 
 /** The files of a new project */
-function template(name, target) {
+function template(name, machine) {
+    const target = machine.platform
     const main = name + ".bri"
     const json = x => JSON.stringify(x, null, 4) + "\n"
     return {
         [main]: `// ${name}. Q, A, O and P move the ball.
-target ${target}
+target ${target}${machine.first ? "" : "\nram " + machine.size}
 
 const STEP = 2
 
@@ -279,4 +308,4 @@ fn main() {
     }
 }
 
-module.exports = { Project, targets, base, made, launch, template, MACHINES }
+module.exports = { Project, builds, base, made, launch, template, ALL }

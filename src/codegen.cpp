@@ -46,6 +46,7 @@ void FnGen::emit(const string& i, int t) {
         if (p->state == Ins::NOT_AN_OPERAND) throw OperandError{};
         t = p->t;
     }
+    t = C.machine->time(t);
     Line l{'i', nullptr, p};
     int k = int(out.size()) - 1;
     if (!x->shadow && p->neutral)

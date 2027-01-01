@@ -17,7 +17,7 @@ The compiler is then `build/bright` (`build/Release/bright.exe` with Visual Stud
 
     build/bright examples/ship48.bri --report
 
-Then open `examples/ship48.z80` in an emulator. `examples/banks.bri` builds for the 128K, Scorpion 256K, Pentagon 512K and Pentagon 1024K:
+Then open `examples/ship48.z80` in an emulator. `examples/banks.bri` builds for the 128K and its clones, with up to 1024K:
 
     build/bright examples/banks.bri --target all
 

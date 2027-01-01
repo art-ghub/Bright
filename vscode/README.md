@@ -13,7 +13,7 @@ The buttons are at the top right of a `.bri` file, and in the command palette un
 | Debug with DeZog | Builds, then debugs in an emulator that speaks DZRP. The button is there when [DeZog](https://marketplace.visualstudio.com/items?itemName=maziac.dezog) is installed. |
 | Clean | Removes what the compiler wrote. |
 
-They work from any file of a program: the main one is found by its `fn main()` and its imports, or named by `bright.main`. The machine is in the status bar; click it to choose another one from the `target` line.
+They work from any file of a program: the main one is found by its `fn main()` and its imports, or named by `bright.main`. The machine is in the status bar; click it to choose another one from the `target` and `ram` lines.
 
 There is also go to definition, references, rename, completion, an outline, and the values of local variables while debugging. `LANGUAGE.md`, "Debugging in VS Code", has the details.
 

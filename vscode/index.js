@@ -4,7 +4,7 @@ const path = require("path")
 
 const TOKEN = /(\/\/[^\n]*)|(\n)|("[^"\n]*")|('[^'\n]')|(\$[0-9a-fA-F_]+|0x[0-9a-fA-F_]+|0b[01_]+|\d[\d_]*(?:\.\d+)?)|([A-Za-z_]\w*)|(\.\.|\+\+|<<=|>>=|<<|>>|->|==|!=|<=|>=|&&|\|\||[-+&|^]=|[^\s\w])/g
 const set = s => new Set(s.split(" "))
-const DECLARE = set("target when memory import const enum bits var table struct sprite font bank interrupt inline fn assert")
+const DECLARE = set("target ram when memory import const enum bits var table struct sprite font bank interrupt inline fn assert")
 const BASIC = set("u8 i8 u16 i16 bool")
 const CONTROL = "if else match while loop repeat for in unroll break continue return var const asm critical exact stack push out border draw print flip down wait until with"
 // Words after which an operand comes. After an operand itself, a word can only belong to the language: x at y, z mask

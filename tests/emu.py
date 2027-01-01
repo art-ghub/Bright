@@ -10,15 +10,16 @@ SJ = os.environ.get("SJASMPLUS") or shutil.which("sjasmplus") or ""  # optional 
 
 class Emu:
     def __init__(s, c, irq=True, machine=None):
-        """machine: 48, 128, 256 (Scorpion), 512 or 1024 (Pentagon) to run the program on another computer than it was built for."""
+        """machine: the name of a target, to run the program on another computer than it was built for"""
         s.c = c
         s.m = m = z80.Z80Machine()
         s.port7 = 0x10
-        s.port1 = 0
-        s.machine = machine or c.target
-        s.t128 = s.machine >= 128
-        s.banks = [bytearray(16384) for _ in range(64)]
-        s.eff7 = 0
+        s.machine = machine or c.machine
+        s.port1 = 4 if s.machine.startswith("kay") else 0  # as in the .z80 file
+        s.t128 = s.machine != "48"
+        s.banks = [bytearray(16384) for _ in range(256)]
+        s.port2 = 0  # $DFFD of those that have another one too
+        s.eff7 = 0xFB  # bit 2 is 0 after a reset
         f = c.bytes["fixed"]
         img = bytearray(65536)
         img[c.org : c.org + len(f)] = f
@@ -50,29 +51,67 @@ class Emu:
         s.maxirq = 0
 
     def out(s, port, v):
+        """The paging ports, as each machine decodes them"""
         s.ports.append((port, v))
-        if s.machine == 256:
-            if port & 0xC027 == 0x4025:
-                s.port7 = v
-            elif port & 0xC027 == 0x0025:
+        m, high = s.machine, None
+        if m == "48":
+            return
+        if m.startswith("scorpion"):
+            if port & 0xC027 == 0x0025:
                 s.port1 = v
+            elif port & 0xC027 == 0x4025 and not s.port7 & 0x20:
+                s.port7 = v
+            elif port == 0xDFFD and m == "scorpion2048":
+                s.port2 = v
             else:
                 return
-            s.map_bank(s.port7 & 7 | (s.port1 & 16) >> 1)
-        elif s.machine >= 512:
-            if port == 0xEFF7:
-                s.eff7 = v
-            elif not port & 0x8002:
-                big = s.machine == 1024 and not s.eff7 & 4
-                if s.port7 & 0x20 and not big:
-                    return  # locked
-                s.port7 = v
-                s.map_bank(v & 7 | (v & 0xC0) >> 3 | (v & 0x20 if big else 0))
-        elif s.t128 and not port & 0x8002:
-            if s.port7 & 0x20:
+            high = (s.port1 & 0x10) >> 1 | (s.port1 & 0xC0 if m != "scorpion256" else 0) >> 2 | (s.port2 & 7) << 4
+        elif m.startswith("kay"):
+            if port & 0x8003 != 1:
                 return
-            s.port7 = v
-            s.map_bank(v & 7)
+            if not port & 0x4000:
+                s.port1 = v
+            elif not s.port7 & 0x20 or m == "kay4096":
+                s.port7 = v
+            assert s.port1 & 4, "turbo"
+            high = (s.port1 & 0x10) >> 1
+            if m != "kay256":
+                high |= (s.port1 & 0x80) >> 3 | (s.port7 & 0x80) >> 2
+            if m in ("kay2048", "kay4096"):
+                high |= s.port7 & 0x40
+            if m == "kay4096":
+                high |= (s.port7 & 0x20) << 2
+        elif m == "profi":
+            if port & 0xA002 == 0x8000:
+                s.port1 = v
+            elif not port & 0x8002 and not s.port7 & 0x20:
+                s.port7 = v
+            else:
+                return
+            high = (s.port1 & 7) << 3
+        elif m == "plus3":
+            if port & 0xC002 != 0x4000 or s.port7 & 0x20:
+                return
+            s.port7, high = v, 0
+        else:
+            unlocks = m in ("pentagon1024", "pentagon2048", "pentagon4096", "evo")
+            more = {"pentagon2048": 1, "pentagon4096": 3}.get(m, 0)
+            if port == 0xEFF7 and unlocks:
+                s.eff7 = v
+                assert v & 0x10, "turbo"
+            big = unlocks and not s.eff7 & 4
+            if port == 0xDFFD and more and big:
+                s.port2 = v
+            elif port & 0x8002 or port == 0xEFF7 or s.port7 & 0x20 and not big:
+                return  # not for this port, or locked
+            else:
+                s.port7 = v
+            v, high = s.port7, 0
+            if m == "evo":
+                high = (v & (0xE0 if big else 0)) >> 2
+            elif m == "tsconf" or m.startswith("pentagon") and m != "pentagon128":
+                high = (v & 0xC0) >> 3 | (v & 0x20 if big else 0) | (s.port2 & more) << 6
+        s.map_bank(s.port7 & 7 | high)
 
     def map_bank(s, n):
         if n != s.cur:

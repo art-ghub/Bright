@@ -403,11 +403,13 @@ stack attr(24, 0) {
 }
 ```
 
-| Constant | T-states | 48K | 128K | Scorpion | Pentagon |
-|---|---|---|---|---|---|
-| `FRAME_T` | in a frame | 69888 | 70908 | 69888 | 71680 |
-| `LINE_T` | in a scan line | 224 | 228 | 224 | 224 |
-| `SCREEN_T` | from the interrupt until the ULA reads the first byte of the picture | 14335 | 14361 | 14335 | 17988 |
+| Constant | T-states |
+|---|---|
+| `FRAME_T` | in a frame |
+| `LINE_T` | in a scan line |
+| `SCREEN_T` | from the interrupt until the ULA reads the first byte of the picture |
+
+Their values on each machine are in [Machines and build options](#machines-and-build-options).
 
 - Inside there can be anything that takes a known time: conditions, `match`, loops with a constant count, `copy` and `fill` with a constant count, other `exact` blocks, `asm` without loops. A loop with a variable count, `while`, or leaving a loop with `break` is an error.
 - A function can be called if it always takes the same time. Put its body into `exact` to be sure.
@@ -415,34 +417,53 @@ stack attr(24, 0) {
 - Waiting needs at least 4T, and 5T or 6T are not possible either. It changes only `a` and the flags.
 - `wait until` belongs after a `wait frame` in the same function and the same loop. Everything between the two has to take a known time, and so does the `interrupt fn`. `halt` notices the interrupt up to 3T late, so everything can be that much later in some frames.
 - An interrupt in the middle of an `exact` block adds its own time.
-- The time is right for fast memory. While the ULA draws the 192 lines it slows down reading and writing from `$4000` to `$7FFF`, and odd banks of the 128K. It leaves the last 96T of each line alone (100T on the 128K), so do it then. The Scorpion and the Pentagon never slow down.
+- The time is right for fast memory. While the ULA draws the 192 lines it slows down reading and writing from `$4000` to `$7FFF`, and odd banks of the 128K, or banks 4 to 7 of the +3. It leaves the last 96T of each line alone (99T on the 128K and the +3), so do it then. The other machines never slow down.
+- The Scorpion begins every instruction at an even T-state. An instruction with an odd time takes 1T more there, like `push` with 12T. The compiler counts that, in `exact`, `budget` and the report, so a block that fits elsewhere may be too slow there. All times on it are even.
 
 `examples/multicolour.bri` uses all of this.
 
 ## Machines and build options
 
 ```
-target 128, scorpion256          // the machines this program is for; the first one is the default
+target pentagon, scorpion        // the machines this program is for; the first one is the default
+ram 512                          // it needs at least 512K
 ```
 
-| Target | Banks | Output |
-|---|---|---|
-| `48` (also without a target line) | none | `.z80`, `.tap` |
-| `128` | 0 to 7 | `.z80` |
-| `pentagon128` | 0 to 7 | `.z80` |
-| `scorpion256` | 0 to 15 | `.z80` |
-| `pentagon512` | 0 to 31 | `.z80` |
-| `pentagon1024` | 0 to 63 | `.z80` |
+| Target | Machine | Memory, K | `FRAME_T` | `LINE_T` | `SCREEN_T` |
+|---|---|---|---|---|---|
+| `48` (also without a target line) | Spectrum 48K | 48 | 69888 | 224 | 14335 |
+| `128` | Spectrum 128K, +2 | 128 | 70908 | 228 | 14361 |
+| `plus3` | Spectrum +2A, +3 | 128 | 70908 | 228 | 14364 |
+| `pentagon` | Pentagon | 128, 512, 1024, 2048, 4096 | 71680 | 224 | 17988 |
+| `scorpion` | Scorpion ZS-256, with GMX for 2048K | 256, 1024, 2048 | 69888 | 224 | 14344 |
+| `kay` | KAY | 256, 1024, 2048, 4096 | 69888 | 224 | 16128 |
+| `profi` | Profi | 1024 | 69888 | 224 | 12580 |
+| `atm2` | ATM Turbo 2, 2+ | 128 | 69888 | 224 | 14395 |
+| `evo` | ZX Evolution, base configuration | 1024 | 71680 | 224 | 17990 |
+| `tsconf` | ZX Evolution, TS configuration | 512 | 71680 | 224 | 17990 |
 
-    bright game.bri                         # the default machine: game.z80
-    bright game.bri --target scorpion256    # game-scorpion256.z80
-    bright game.bri --target all            # every machine in the list
+**`ram`** says how much memory the program needs. Each machine is built with its smallest size that is big enough: `ram 512` is a Pentagon 512K, but a Scorpion 1024K, because there is none with 512K. A program without the line gets the smallest size of each machine. It is an error if a machine has no size that is big enough.
+
+Several sizes make several programs, and `when BANKS > 8` chooses what goes into each:
+
+```
+target pentagon, scorpion
+ram 128, 512                     // Pentagon 128K and 512K, Scorpion 256K and 1024K
+```
+
+All get a `.z80` file, the 48K also a `.tap`.
+
+    bright game.bri                         # the first machine in the first size: game.z80
+    bright game.bri --ram 512               # the first machine with 512K: game-pentagon512.z80
+    bright game.bri --target scorpion       # the Scorpion in the first size: game-scorpion256.z80
+    bright game.bri --target scorpion1024   # one size of it: game-scorpion1024.z80
+    bright game.bri --target all            # every machine in every size
     bright game.bri --set DEBUG=1           # changes "const DEBUG = 0" of the source
     bright game.bri --small                 # functions share equal endings: smaller, 12T for each jump
     bright game.bri --sna                   # game.sna too, for tools that want the memory without packing
     bright game.bri --sld                   # game.sld and game.dbg too, for a debugger: see "Debugging in VS Code"
 
-`BANKS` (0, 8, 16, 32 or 64) and `MACHINE` (`SPECTRUM48`, `SPECTRUM128`, `PENTAGON128`, `SCORPION256`, `PENTAGON512` or `PENTAGON1024`) are constants. An `if` on them inside a function costs nothing: only the branch that applies is compiled. For declarations there is `when`:
+`BANKS` (the memory divided by 16K, 0 on the 48K) and `MACHINE` (`SPECTRUM48`, `SPECTRUM128`, `PENTAGON`, `SCORPION` and so on, the targets in capitals) are constants. An `if` on them inside a function costs nothing: only the branch that applies is compiled. For declarations there is `when`:
 
 ```
 when BANKS > 8 {
@@ -452,12 +473,29 @@ when BANKS > 8 {
 }
 ```
 
-- `128` is the Sinclair 128K and the +2. A Pentagon 128K runs such programs too, because it pages the same way. It needs a build of its own, `pentagon128`, only if the program uses `exact`, `wait until` or the constants for timing, or a budget that has to match a frame.
-- `when` takes constants declared outside it. `else when` works. Inside can be anything except `target`, also `import` and `memory`.
+- `--ram` takes one of the sizes in the `ram` line, or the real size of the machine that comes from it. The file name has the size only if the machine is built in more than one.
+- A name with the size, like `pentagon512`, also works in the `target` line. The `ram` line does not change it. So `target pentagon512, scorpion256` needs no `ram`.
+- `128` is the Sinclair 128K and the +2. All other machines of the table run such programs too, because they page the first 8 banks the same way. `plus3`, `atm2` and a `pentagon` with 128K are only for programs that use `exact`, `wait until` or the constants for timing, or a budget that has to match a frame.
+- `plus3` is also for the +2A. Its modes with RAM at 0 are not supported. The ATM has more banks than 8, but only TR-DOS can reach them.
+- `evo` is the ZX Evolution with the base configuration, which pages like a Pentagon 1024K but numbers the banks in another order. `tsconf` is the one with the TS configuration; 32 of its 256 banks can be used.
+- `when` takes constants declared outside it. `else when` works. Inside can be anything except `target` and `ram`, also `import` and `memory`.
 - The part that is not chosen must still be correct syntax, but its files are not opened and its banks need not exist.
 - 48K and 128K programs have different layouts (see [Memory map](#memory-map)), so a program for both needs two `memory` blocks, each in a `when`, if it has any.
 - A program for more than 128K checks at the start that the memory is there. If not, it prints, for example, NEEDS A SCORPION 256K and stops.
-- On the Pentagons with more than 128K bit 6 of port `$7FFD` adds 8 to the bank and bit 7 adds 16. On the 1024K bit 5 adds 32; the program clears port `$EFF7` first to allow that. The pages of the `.z80` file are numbered the same way.
+- The low three bits of a bank are always bits 0 to 2 of port `$7FFD`. The others are:
+
+  | | 8 | 16 | 32 | 64 | 128 |
+  |---|---|---|---|---|---|
+  | `scorpion` | `$1FFD` bit 4 | `$1FFD` bit 6 | `$1FFD` bit 7 | | |
+  | `scorpion` with 2048K | `$1FFD` bit 4 | `$DFFD` bit 0 | `$DFFD` bit 1 | `$DFFD` bit 2 | |
+  | `kay` | `$1FFD` bit 4 | `$1FFD` bit 7 | `$7FFD` bit 7 | `$7FFD` bit 6 | `$7FFD` bit 5 |
+  | `pentagon` | `$7FFD` bit 6 | `$7FFD` bit 7 | `$7FFD` bit 5 | `$DFFD` bit 0 | `$DFFD` bit 1 |
+  | `evo` | `$7FFD` bit 5 | `$7FFD` bit 6 | `$7FFD` bit 7 | | |
+  | `profi` | `$DFFD` bit 0 | `$DFFD` bit 1 | `$DFFD` bit 2 | | |
+  | `tsconf` | `$7FFD` bit 6 | `$7FFD` bit 7 | | | |
+
+  On a Pentagon with 1024K or more and on the `evo`, the program writes `$10` to port `$EFF7` first to allow more than 512K. The pages of the `.z80` file have the same numbers as the banks.
+- The `.z80` format has no numbers for the KAY, the Profi, the ATM and the ZX Evolution. The files use 64 to 68, which not every emulator knows. If yours does not, choose the machine there yourself.
 
 ## Paging
 
@@ -475,7 +513,7 @@ fn load() { with bank 3 { unpack() } }
 - Bank 0 is mapped when `main` starts. `with bank N` maps a bank for its block and then restores the one before.
 - Reading banked data or calling banked code while another bank is mapped is an error. So is code that would page itself out.
 - An interrupt can use `with bank` too. It restores whatever bank it interrupted, even halfway through a switch.
-- On the Scorpion a switch between the lower and the upper 8 banks takes about 40T more than one inside a half. On the Pentagons all switches cost the same.
+- Banks whose bits are also in `$1FFD` or `$DFFD` (see the table above) take about 40T more for each of these ports that changes. Where `$7FFD` has all bits, all switches cost the same.
 - Pointers do not remember their bank. If you keep one, map its bank yourself before using it.
 
 **Double buffering:** `flip` swaps the visible screen. Inside `with bank 7`, `back_scr`, `back_cell`, `back_attr`, `draw ... to back` and `print ... to back` write to the hidden one. When a program uses `flip`, bank 7 cannot hold anything else.
@@ -534,7 +572,7 @@ var fixed:   u8[16]   at $5B00          // an address still works
 - With `interrupts off` the program never turns them on. That frees `iy` and the system variables at `$5C00`, but `wait frame` cannot be used.
 - The program can start at `$5E00` or later. On the 128K everything from `$C000` up belongs to `bank` blocks.
 
-Avoid the names `port_7ffd`, `back_hi`, `start` and `finished` as `asm` labels.
+Avoid the names `port_7ffd`, `port_high`, `back_hi`, `start` and `finished` as `asm` labels.
 
 ## Errors and warnings
 
@@ -565,7 +603,7 @@ A name that begins with `_` is never warned about. Neither is one that only anot
 3. In the emulator run a machine and turn its debugger on. The extension expects it on port 14000; `bright.port` changes that. The machine has to be the one the program is built for.
 4. Set a breakpoint and press the debug button at the top right of a `.bri` file. It builds the program and runs it up to the breakpoint. In a new project F5 does the same.
 
-**Buttons:** Build, Run, Debug and Clean are at the top right of a `.bri` file. They work from any file of a program: the main file is the one that has `fn main()` and imports the others, or the one that the setting `bright.main` names. Run opens the `.z80` in the program your system opens such files with, or in the one that `bright.emulator` names. Clean removes what the compiler wrote. The machine is in the status bar; click it to choose another one of the `target` line. `bright.args` has more options of the compiler, such as `["--small"]`.
+**Buttons:** Build, Run, Debug and Clean are at the top right of a `.bri` file. They work from any file of a program: the main file is the one that has `fn main()` and imports the others, or the one that the setting `bright.main` names. Run opens the `.z80` in the program your system opens such files with, or in the one that `bright.emulator` names. Clean removes what the compiler wrote. The machine is in the status bar; click it to choose another one of the `target` and `ram` lines. `bright.args` has more options of the compiler, such as `["--small"]`.
 
 **Finding things** works in all files of the folder that is open, also while the source has errors: go to definition (F12 or Cmd+click), all references (Shift+F12), another name for something (F2), names of the file (Cmd+Shift+O) and of all files (Cmd+T), completion, and the parameters of a function while its call is typed. The comment above a declaration shows in a hover over its name. An imported file belongs to the programs that import it, so two games in one folder do not mix.
 
@@ -575,7 +613,7 @@ A name that begins with `_` is never warned about. Neither is one that only anot
 { "version": "2.0.0", "tasks": [{ "type": "bright", "file": "game.bri", "group": { "kind": "build", "isDefault": true } }] }
 ```
 
-That is `.vscode/tasks.json`; `"target": "scorpion256"` and `"args": ["--small"]` can be added. The setting `bright.compiler` names another compiler than the one in the extension. `vscode/launch.json` is a sample for F5 in a folder with many programs.
+That is `.vscode/tasks.json`; `"target": "scorpion"` and `"args": ["--small"]` can be added. The setting `bright.compiler` names another compiler than the one in the extension. `vscode/launch.json` is a sample for F5 in a folder with many programs.
 
 **Values:** while the program stands still, the panel **Bright** in the debug sidebar has the locals and globals with their types, and opens structs, arrays and pointers. Values also appear behind the lines, and in a hover over a name like `enemies[2].x`.
 

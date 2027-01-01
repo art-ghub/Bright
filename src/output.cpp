@@ -9,7 +9,7 @@ static string absolute(const string& path) { return std::filesystem::absolute(pa
 
 /** The listing */
 string Compiler::asm_text() const {
-    string o = cat("; Bright output for ", file_name(path), ", sjasmplus syntax\n    DEVICE ZXSPECTRUM", machine->banks ? machine->banks * 16 : 48, "\n\n");
+    string o = cat("; Bright output for ", file_name(path), ", sjasmplus syntax\n    DEVICE ZXSPECTRUM", machine->ram, " ; ", machine->key(), "\n\n");
     for (auto& s : result.final) {
         o += "    ORG $" + hex(s.org) + (s.bank != FIXED ? cat(",", s.bank) : "") + "\n";
         for (auto& l : s.lines) {
@@ -339,7 +339,7 @@ Bytes Compiler::z80() const {
     h[12] = 7 << 1; // border
     word(h, 23, 0x5C3A); // iy
     h[29] = 1; // im 1
-    if (!machine->banks) {
+    if (!machine->banks()) {
         word(h, 6, pc); // not 0: version 1
         h[12] |= 0x20;  // packed
         h.resize(30);
@@ -351,8 +351,9 @@ Bytes Compiler::z80() const {
     h[30] = 55; // size of the second part
     word(h, 32, pc);
     h[34] = uint8_t(machine->z80); // the machine
-    h[35] = 0x10;                  // port $7FFD. Byte 86, port $1FFD or $EFF7, stays 0
-    for (int b = 0; b < machine->banks; b++) {
+    h[35] = 0x10;                  // port $7FFD
+    h[86] = uint8_t(machine->unlocks ? 0x10 : machine->ports.empty() ? 0 : machine->ports[0].base); // port $EFF7, or $1FFD or $DFFD
+    for (int b = 0; b < machine->banks(); b++) {
         Bytes page;
         if (b == 5) page.assign(fixed.begin(), fixed.begin() + 0x4000);
         else if (b == 2) page.assign(fixed.begin() + 0x4000, fixed.begin() + 0x8000);

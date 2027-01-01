@@ -17,6 +17,7 @@ class CompileError(Exception):
 DECLARATIONS = {
     *(
         "target",
+        "ram",
         "when",
         "memory",
         "import",
@@ -359,7 +360,7 @@ class Parser:
         """One top-level declaration; bank is set inside a bank block."""
         ln = self.line
         w = self.ident()
-        if w == "target":
+        if w in ("target", "ram"):
             names = [self.next()[1]]
             while self.accept(","):
                 names.append(self.next()[1])

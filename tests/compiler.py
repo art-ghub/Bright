@@ -37,7 +37,7 @@ def pages(z):
     r, i = {}, 32 + (z[30] | z[31] << 8)
     while i < len(z):
         n = z[i] | z[i + 1] << 8
-        r[z[i + 2] - 3] = unpack(z[i + 3 : i + 3 + n])
+        r[(z[i + 2] - 3) % 256] = unpack(z[i + 3 : i + 3 + n])
         i += 3 + n
     return r
 
@@ -50,7 +50,8 @@ class Function:
 
 
 class Compiler:
-    def __init__(self, src, path="test.bri", target=None, sets=None):
+    def __init__(self, src, path="test.bri", target=None, sets=None, ram=None):
+        self.ram = ram
         self.src, self.path, self.wanted, self.sets, self.small = src, path, target, dict(sets or {}), False
 
     def compile(self):
@@ -64,6 +65,7 @@ class Compiler:
                     f.write(self.src)
             args = [BRIGHT, file, "-o", d + "/out", "--report", "--sna", "--sld", *EXTRA]
             args += ["--target", self.wanted] if self.wanted else []
+            args += ["--ram", str(self.ram)] if self.ram else []
             args += ["--small"] if self.small else []
             for n, v in self.sets.items():
                 args += ["--set", f"{n}={v}"]
@@ -85,7 +87,8 @@ class Compiler:
         self.asm, self.sld, self.dbg = lambda: text(".asm"), lambda: text(".sld"), lambda: text(".dbg")
         self.z80, self.sna, self.tap = (lambda x=x: self.files[x] for x in (".z80", ".sna", ".tap"))
         self.syms = {l[5:]: int(l[:4], 16) for l in text(".map").splitlines()}
-        self.target = int(re.search(r"DEVICE ZXSPECTRUM(\d+)", self.asm())[1])
+        device = re.search(r"DEVICE ZXSPECTRUM(\d+) ; (\w+)", self.asm())
+        self.target, self.machine = int(device[1]), device[2]  # the machine: always with its memory
         place = lambda what: [int(x, 16) for x in re.search(rf"\$(\w+)-\$(\w+) +\d+  {what}$", r.stdout, re.M).groups()]
         (self.org, last), self.stack = place("the program"), place("the stack")[1] + 1
         banks = pages(self.z80())

@@ -10,7 +10,7 @@ const ICON = {
     bit: "EnumMember", field: "Field", sprite: "Object", font: "Object", region: "Namespace",
 }
 const COMPLETE = { ...ICON, table: "Variable", sprite: "Value", font: "Value", region: "Module", local: "Variable", parameter: "Variable", label: "Reference" }
-const CONSTANTS = "BLACK BLUE RED MAGENTA GREEN CYAN YELLOW WHITE BRIGHT FLASH true false MIRROR UPSIDE BANKS MACHINE FRAME_T LINE_T SCREEN_T".split(" ")
+const CONSTANTS = "BLACK BLUE RED MAGENTA GREEN CYAN YELLOW WHITE BRIGHT FLASH true false MIRROR UPSIDE BANKS MACHINE SPECTRUM48 SPECTRUM128 PLUS3 PENTAGON SCORPION KAY PROFI ATM2 EVO TSCONF FRAME_T LINE_T SCREEN_T".split(" ")
 
 function register(context, prelude) {
     const index = new Index(name => {

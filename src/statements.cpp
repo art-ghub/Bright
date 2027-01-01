@@ -1033,13 +1033,15 @@ void FnGen::pageout(const char* port) {
  *  uses the bank until the last write, and every write is repeated after such an interrupt. */
 void FnGen::setbank(int n, int old) {
     const Machine& m = *C.machine;
-    if (m.high_port && (n == UNKNOWN || old == UNKNOWN || n >> 3 != old >> 3)) {
-        if (n == UNKNOWN) emit("ld a,(port_1ffd)");
+    for (size_t i = 0; i < m.ports.size(); i++) {
+        if (!m.pages(i) || (n != UNKNOWN && old != UNKNOWN && m.port_value(i, n) == m.port_value(i, old))) continue;
+        string copy = "(" + m.port_copy(i) + ")";
+        if (n == UNKNOWN) emit("ld a," + copy);
         else {
-            emit("ld a," + fmt(n >> 3 << 4));
-            if (mode != Mode::ISR) emit("ld (port_1ffd),a");
+            emit("ld a," + fmt(m.port_value(i, n)));
+            if (mode != Mode::ISR) emit("ld " + copy + ",a");
         }
-        pageout("$1FFD");
+        pageout(("$" + hex(m.ports[i].address)).c_str());
     }
     emit("ld a,(port_7ffd)");
     if (n != UNKNOWN) {
@@ -1052,8 +1054,8 @@ void FnGen::setbank(int n, int old) {
 
 void FnGen::s_withbank(Node* s, const vector<Slot*>& inh) {
     int n = int(number(s->a, "bank number"));
-    if (!C.machine->banks) err("banks need \"target 128\" or a bigger machine");
-    if (n < 0 || n >= C.machine->banks) err(cat("the ", C.machine->name, " has banks 0 to ", C.machine->banks - 1));
+    if (!C.machine->banks()) err("banks need \"target 128\" or a bigger machine");
+    if (n < 0 || n >= C.machine->banks()) err(cat("the ", C.machine->name, " has banks 0 to ", C.machine->banks() - 1));
     if (fn->bank != Decl::NONE && n != fn->bank)
         err(cat(fn->n, "() runs from bank ", fn->bank, "; mapping bank ", n, " would remove the code being executed. Move the function out of the bank block"));
     if (instack) err("switch banks outside the stack block");
@@ -1076,7 +1078,7 @@ void FnGen::s_withbank(Node* s, const vector<Slot*>& inh) {
 }
 
 void FnGen::s_flip() {
-    if (!C.machine->banks) err("flip needs \"target 128\" or a bigger machine");
+    if (!C.machine->banks()) err("flip needs \"target 128\" or a bigger machine");
     auto go = [&] {
         em("ld a,(port_7ffd)", "xor 8", "ld (port_7ffd),a");
         pageout();
@@ -1130,7 +1132,9 @@ void FnGen::s_out(Node* s) {
         gen8(s->b);
         return emit("out (" + fmt(p) + "),a");
     }
-    if (p && (p.trunc() == 0x7FFD || (p.trunc() == 0x1FFD && C.machine->high_port)))
+    bool paging = p && p.trunc() == 0x7FFD;
+    for (size_t i = 0; p && i < C.machine->ports.size(); i++) paging |= C.machine->pages(i) && p.trunc() == C.machine->ports[i].address;
+    if (paging)
         err("use \"with bank\" or \"flip\" to page; a raw write would desynchronise the port copy");
     if (p) {
         bool busy = !free(BC);

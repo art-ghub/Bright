@@ -1,10 +1,11 @@
-// One source for four machines: prints a line from every bank it can use.
+// One source for many machines: prints a line from every bank it can use.
 //
 //   bright examples/banks.bri                        banks.z80, for the 128K
 //   bright examples/banks.bri --target scorpion256   banks-scorpion256.z80
-//   bright examples/banks.bri --target all           also for the Pentagon 512K and 1024K
+//   bright examples/banks.bri --target all           all machines of the next line, in all these sizes
 
-target 128, scorpion256, pentagon512, pentagon1024
+target 128, scorpion, kay, pentagon, profi, evo, tsconf
+ram 128, 256, 512, 1024
 
 var row: u8 = 3
 

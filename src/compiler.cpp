@@ -1,23 +1,47 @@
 // Declarations, constants, types, the memory block, and the search for good registers.
 #include "codegen.h"
+#include <set>
 #include <algorithm>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
 
 const vector<Machine> MACHINES = {
-    {"48", "Spectrum 48K", 48, 0, 69888, false, {}, 0, 224, 14335},
-    {"128", "Spectrum 128K", 128, 8, 70908, false, {}, 4, 228, 14361},
-    {"pentagon128", "Pentagon 128K", 129, 8, 71680, false, {}, 9, 224, 17988}, // pages like the Spectrum, but keeps other time
-    {"scorpion256", "Scorpion 256K", 256, 16, 69888, true, {}, 10, 224, 14335},
-    {"pentagon512", "Pentagon 512K", 512, 32, 71680, false, {6, 7}, 9, 224, 17988},
-    // bit 5 locks paging on every other machine, and here while bit 2 of port $EFF7 is set
-    {"pentagon1024", "Pentagon 1024K", 1024, 64, 71680, false, {6, 7, 5}, 9, 224, 17988},
+    {"48", "Spectrum 48K", 48, 48, 69888, 224, 14335, 0},
+    {"128", "Spectrum 128K", 128, 128, 70908, 228, 14361, 4},
+    // the ROM of BASIC 48 needs bit 2 of port $1FFD. Banks that a program for the 128K can use are the same
+    {"plus3", "Spectrum +3", 3, 128, 70908, 228, 14364, 7, {}, {{0x1FFD, 4}}},
+    // bit 5 locks paging on the small ones, and on the others while bit 2 of port $EFF7 is set
+    {"pentagon", "Pentagon 128K", 1, 128, 71680, 224, 17988, 9},
+    {"pentagon", "Pentagon 512K", 1, 512, 71680, 224, 17988, 9, {6, 7}},
+    {"pentagon", "Pentagon 1024K", 1, 1024, 71680, 224, 17988, 9, {6, 7, 5}, {}, false, true},
+    {"pentagon", "Pentagon 2048K", 1, 2048, 71680, 224, 17988, 9, {6, 7, 5, 8 + 0}, {{0xDFFD, 0}}, false, true},
+    {"pentagon", "Pentagon 4096K", 1, 4096, 71680, 224, 17988, 9, {6, 7, 5, 8 + 0, 8 + 1}, {{0xDFFD, 0}}, false, true},
+    {"scorpion", "Scorpion 256K", 4, 256, 69888, 224, 14344, 10, {8 + 4}, {{0x1FFD, 0}}, true},
+    {"scorpion", "Scorpion 1024K", 4, 1024, 69888, 224, 14344, 10, {8 + 4, 8 + 6, 8 + 7}, {{0x1FFD, 0}}, true},
+    {"scorpion", "Scorpion 2048K", 4, 2048, 69888, 224, 14344, 10, {8 + 4, 16 + 0, 16 + 1, 16 + 2}, {{0x1FFD, 0}, {0xDFFD, 0}}, true},
+    // bit 2 of port $1FFD: normal speed
+    {"kay", "KAY 256K", 5, 256, 69888, 224, 16128, 66, {8 + 4}, {{0x1FFD, 4}}},
+    {"kay", "KAY 1024K", 5, 1024, 69888, 224, 16128, 66, {8 + 4, 8 + 7, 7}, {{0x1FFD, 4}}},
+    {"kay", "KAY 2048K", 5, 2048, 69888, 224, 16128, 66, {8 + 4, 8 + 7, 7, 6}, {{0x1FFD, 4}}},
+    {"kay", "KAY 4096K", 5, 4096, 69888, 224, 16128, 66, {8 + 4, 8 + 7, 7, 6, 5}, {{0x1FFD, 4}}},
+    {"profi", "Profi 1024K", 6, 1024, 69888, 224, 12580, 64, {8 + 0, 8 + 1, 8 + 2}, {{0xDFFD, 0}}},
+    {"atm2", "ATM Turbo 2", 2, 128, 69888, 224, 14395, 65}, // other banks can be reached only from TR-DOS
+    {"evo", "ZX Evolution", 7, 1024, 71680, 224, 17990, 68, {5, 6, 7}, {}, false, true},
+    {"tsconf", "ZX Evolution TS", 8, 512, 71680, 224, 17990, 67, {6, 7}},
 };
+
+string Machine::port_copy(size_t port) const { return "port_" + lower(hex(ports[port].address)); }
+
+string Machine::key() const {
+    int n = 0;
+    for (auto& m : MACHINES) n += string(m.platform) == platform;
+    return n > 1 ? cat(platform, ram) : platform;
+}
 const vector<std::pair<string, int>> CONSTS = {
     {"BLACK", 0},  {"BLUE", 1},     {"RED", 2},     {"MAGENTA", 3}, {"GREEN", 4}, {"CYAN", 5},    {"YELLOW", 6},
     {"WHITE", 7},  {"BRIGHT", 64},  {"FLASH", 128}, {"true", 1},    {"false", 0}, {"MIRROR", 64}, {"UPSIDE", 128},
-    {"SPECTRUM48", 48}, {"SPECTRUM128", 128}, {"PENTAGON128", 129}, {"SCORPION256", 256}, {"PENTAGON512", 512}, {"PENTAGON1024", 1024},
+    {"SPECTRUM48", 48}, {"SPECTRUM128", 128}, {"PLUS3", 3}, {"PENTAGON", 1}, {"SCORPION", 4}, {"KAY", 5}, {"PROFI", 6}, {"ATM2", 2}, {"EVO", 7}, {"TSCONF", 8},
 };
 const char* const MODE_NAME[] = {"main", "crit", "isr"};
 
@@ -76,7 +100,7 @@ void Compiler::load(const string& raw) {
     vector<Decl*> ds = load(src, path);
     stop_if_errors();
     vector<Decl*> target, rest;
-    for (Decl* d : ds) (d->k == Decl::TARGET ? target : rest).push_back(d);
+    for (Decl* d : ds) (d->k == Decl::TARGET || d->k == Decl::RAM ? target : rest).push_back(d);
     choose(target);
     add_all(rest);
     if (!sets.empty()) {
@@ -150,37 +174,82 @@ vector<Decl*> Compiler::expand(const vector<Decl*>& ds) {
     return out;
 }
 
+/** Work out what machines the lines "target" and "ram" ask for, and take one of them */
 void Compiler::choose(const vector<Decl*>& ds) {
-    if (ds.size() > 1) {
-        cur = ds[1]->file;
-        throw CompileError{ds[1]->line, "there is already a target line"};
+    const Decl *target_line = nullptr, *ram_line = nullptr;
+    for (const Decl* d : ds) {
+        const Decl*& here = d->k == Decl::RAM ? ram_line : target_line;
+        cur = d->file;
+        if (here) throw CompileError{d->line, string("there is already a ") + (d->k == Decl::RAM ? "ram" : "target") + " line"};
+        here = d;
     }
-    targets = {"48"};
-    int line = 1;
-    if (!ds.empty()) {
-        cur = ds[0]->file;
-        line = ds[0]->line;
-        targets = ds[0]->targets;
-    }
-    auto find = [&](const string& n) -> const Machine* {
-        for (auto& m : MACHINES)
-            if (n == m.key) return &m;
-        return nullptr;
+    vector<int> sizes;
+    if (ram_line)
+        for (auto& x : ram_line->targets) sizes.push_back(atoi(x.c_str()));
+    struct Build {
+        const Machine* m;
+        string label;
+        vector<int> asked; // the sizes that it is for
     };
-    for (auto& n : targets)
-        if (!find(n)) {
-            string all;
-            for (auto& m : MACHINES) all += (all.empty() ? "" : ", ") + string(m.key);
-            throw CompileError{line, "unknown target " + repr(n) + "; there are " + all};
+    vector<Build> builds;
+    for (const string& n : target_line ? target_line->targets : vector<string>{"48"}) {
+        cur = target_line ? target_line->file : ram_line ? ram_line->file : cur;
+        int line = target_line ? target_line->line : ram_line ? ram_line->line : 1;
+        vector<const Machine*> all;
+        vector<Build> here;
+        for (auto& m : MACHINES)
+            if (n == m.platform) all.push_back(&m); // the smallest one comes first
+        if (all.empty()) { // with the memory in the name
+            for (auto& m : MACHINES)
+                if (n == cat(m.platform, m.ram)) here.push_back({&m, n, {m.ram}});
+            if (here.empty()) {
+                string names;
+                std::set<string> once;
+                for (auto& m : MACHINES)
+                    if (once.insert(m.platform).second) names += (names.empty() ? "" : ", ") + string(m.platform);
+                throw CompileError{line, "unknown target " + repr(n) + "; there are " + names};
+            }
+        } else if (sizes.empty()) {
+            here.push_back({all[0], n, {all[0]->ram}});
+        } else {
+            for (int size : sizes) {
+                auto m = std::find_if(all.begin(), all.end(), [&](const Machine* x) { return x->ram >= size; });
+                if (m == all.end()) continue;
+                if (!here.empty() && here.back().m == *m) here.back().asked.push_back(size);
+                else here.push_back({*m, n, {size}});
+            }
+            if (here.empty()) {
+                cur = ram_line->file;
+                throw CompileError{ram_line->line, cat("this program needs ", *std::min_element(sizes.begin(), sizes.end()), "K, and the target ", n, " has at most ", all.back()->ram, "K")};
+            }
+            if (here.size() > 1)
+                for (auto& b : here) b.label = b.m->key();
         }
-    const string& wanted = opt.target;
-    if (!wanted.empty() && std::find(targets.begin(), targets.end(), wanted) == targets.end())
-        throw CompileError{line, "this program is not for " + repr(wanted) + "; its target line says " + join(targets, ", ")};
-    machine = find(wanted.empty() ? targets[0] : wanted);
-    paged = machine->banks > 0;
+        for (auto& b : here)
+            if (std::none_of(builds.begin(), builds.end(), [&](const Build& x) { return x.m == b.m; })) builds.push_back(b);
+    }
+    int line = target_line ? target_line->line : 1;
+    cur = target_line ? target_line->file : cur;
+    first = builds[0].label;
+    const Build* chosen = nullptr;
+    string names;
+    for (auto& b : builds) {
+        names += (names.empty() ? "" : ", ") + b.label;
+        if (opt.ram && b.m->ram != opt.ram && std::find(b.asked.begin(), b.asked.end(), opt.ram) == b.asked.end()) continue;
+        targets.push_back(b.label);
+        if (!chosen && (opt.target.empty() || opt.target == b.label || opt.target == b.m->platform || opt.target == b.m->key())) chosen = &b;
+    }
+    if (!chosen) {
+        string what = opt.target.empty() ? "" : repr(opt.target);
+        if (opt.ram) what += cat(what.empty() ? "" : " with ", opt.ram, "K");
+        throw CompileError{line, "this program is not for " + what + ", only for " + names};
+    }
+    machine = chosen->m;
+    target = chosen->label;
+    paged = machine->banks() > 0;
     for (auto& [n, v] : CONSTS) consts[sym(n)] = v;
     consts[sym("MACHINE")] = machine->id;
-    consts[sym("BANKS")] = machine->banks;
+    consts[sym("BANKS")] = machine->banks();
     consts[sym("FRAME_T")] = machine->frame;
     consts[sym("LINE_T")] = machine->line;
     consts[sym("SCREEN_T")] = machine->screen;
@@ -189,9 +258,9 @@ void Compiler::choose(const vector<Decl*>& ds) {
 /** Register declarations. A "when" waits until everything around it is known. */
 void Compiler::add_all(const vector<Decl*>& ds) {
     for (Decl* d : ds) {
-        if (d->k == Decl::TARGET) {
+        if (d->k == Decl::TARGET || d->k == Decl::RAM) {
             cur = d->file;
-            throw CompileError{d->line, "target cannot be inside when"};
+            throw CompileError{d->line, string(d->k == Decl::RAM ? "ram" : "target") + " cannot be inside when"};
         }
         if (d->k != Decl::WHEN) attempting(d->line, d->file, [&] { add(d); });
     }
@@ -267,10 +336,9 @@ void Compiler::add(Decl* d) {
                 break;
             }
     if (d->bank != Decl::NONE && !paged) throw CompileError{d->line, "banks need \"target 128\" or a bigger machine at the top of the file"};
-    if (d->bank != Decl::NONE && (d->bank == 2 || d->bank == 5 || d->bank < 0 || d->bank >= machine->banks)) {
-        string all;
-        for (int b = 0; b < machine->banks; b++)
-            if (b != 2 && b != 5) all += (all.empty() ? "" : ", ") + std::to_string(b);
+    if (d->bank != Decl::NONE && (d->bank == 2 || d->bank == 5 || d->bank < 0 || d->bank >= machine->banks())) {
+        string all = "0, 1, 3, 4, 6, 7";
+        if (machine->banks() > 8) all += cat(", and 8 to ", machine->banks() - 1);
         throw CompileError{d->line, cat("there is no bank ", d->bank, " to use on the ", machine->name, ": ", all, " (5 and 2 are always mapped at $4000 and $8000)")};
     }
     if (d->k == Decl::SPRITE) sprite(d);

@@ -5,26 +5,36 @@
 
 constexpr double INF = HUGE_VAL;
 
-/** What the compiler has to know about a computer. banks is 0 if there is no paging. */
+/** What the compiler has to know about a computer with one size of memory. banks is 0 if there is no paging.
+ *  Port $7FFD has the low three bits of a bank everywhere. bits says where the ones above them are, in order:
+ *  0 to 7 are bits of $7FFD, 8 to 15 of the first of the other ports, 16 to 23 of the second. */
 struct Machine {
-    const char *key, *name;
-    int id, banks, frame;
-    bool high_port;         // bit 4 of port $1FFD adds 8 to the bank
-    vector<int> high_bits;  // or the bits of port $7FFD that add 8, 16 and 32
-    int z80;                // number of the machine in a .z80 file
-    int line, screen;       // T-states of a scan line; from the interrupt until the ULA fetches the first byte of the picture
+    struct Port {
+        int address, base; // base: what the bits that have nothing to do with the bank have to be
+    };
+    const char *platform, *name;
+    int id, ram; // K
+    int frame, line, screen; // T-states of a frame, of a scan line, and from the interrupt until the picture begins
+    int z80;                 // number of the machine in a .z80 file
+    vector<int> bits = {};
+    vector<Port> ports = {}; // the other ports
+    bool even = false;       // every instruction begins at an even T-state, so an odd one takes 1T more
 
-    int port_bits(int bank) const { // what selects a bank in port $7FFD
-        int v = bank & 7;
-        for (size_t i = 0; i < high_bits.size(); i++)
-            if (bank >> (3 + i) & 1) v |= 1 << high_bits[i];
+    int banks() const { return ram < 128 ? 0 : ram / 16; }
+    int time(int t) const { return even ? t + (t & 1) : t; }
+    int part(int bank, int from) const {
+        int v = 0;
+        for (size_t i = 0; i < bits.size(); i++)
+            if (bits[i] >= from && bits[i] < from + 8 && bank >> (3 + i) & 1) v |= 1 << (bits[i] - from);
         return v;
     }
-    int port_keep() const { // the bits of port $7FFD that have nothing to do with the bank
-        int v = 0xF8;
-        for (int b : high_bits) v &= ~(1 << b);
-        return v;
-    }
+    int port_bits(int bank) const { return (bank & 7) | part(bank, 0); } // what selects a bank in port $7FFD
+    int port_keep() const { return 0xF8 & ~part(-1, 0); } // the bits of port $7FFD that have nothing to do with the bank
+    bool pages(size_t port) const { return part(-1, 8 * int(port) + 8); } // does this other port select banks?
+    int port_value(size_t port, int bank) const { return ports[port].base | part(bank, 8 * int(port) + 8); }
+    string port_copy(size_t port) const; // the variable with its last value
+    bool unlocks = false; // bit 5 of $7FFD is part of the bank, once port $EFF7 allows it
+    string key() const;   // the platform, and its memory if there are several sizes
 };
 extern const vector<Machine> MACHINES;
 extern const vector<std::pair<string, int>> CONSTS;
@@ -130,6 +140,7 @@ struct Inlined { // the copy of an inline function for one call
 
 struct Options {
     string target; // empty: the first machine that the source lists
+    int ram = 0;   // K, 0: any that the source lists
     vector<std::pair<string, string>> sets;
     bool small = false; // functions share equal endings
     bool debug = false; // note where locals are
@@ -157,7 +168,8 @@ public:
     string path;
     const SrcFile* cur = nullptr; // where errors are reported
     const Machine* machine = nullptr;
-    vector<string> targets;
+    vector<string> targets; // all machines that the source is for, or those with the chosen memory
+    string first, target;   // the first one of the source, and the one chosen
     vector<Found> errors, warnings;
     bool paged = false;
 

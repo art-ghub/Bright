@@ -16,10 +16,10 @@ namespace fs = std::filesystem;
 static const char* USAGE = R"(Bright compiler: .bri -> .asm, .map, .z80 and, for 48K, .tap
 
 usage: bright game.bri [options]
-    --target NAME      build for this machine: 48, 128, pentagon128, scorpion256, pentagon512
-                       or pentagon1024.
-                       The source must list it after "target".
-    --target all       build for every machine the source lists
+    --target NAME      build for this machine: 48, 128, plus3, pentagon, scorpion, kay, profi, atm2,
+                       evo or tsconf. The source must list it after "target".
+    --ram SIZE         build for this much memory, in K. The source must list it after "ram".
+    --target all       build for every machine and size the source lists
     --set NAME=VALUE   change a "const NAME" of the source; --set NAME is the same as NAME=1
     -o BASE            name of the output files, without the extension
     --small            save memory: functions share equal endings, which costs 12T each time
@@ -72,7 +72,7 @@ static void tell(const char* kind, const vector<Found>& found) {
 }
 
 /** Compile for one machine and write the files. Returns the exit code. */
-static int build(const string& path, string base, const string& target, const vector<std::pair<string, string>>& sets, const Flags& flags, vector<string>& targets) {
+static int build(const string& path, string base, const string& target, int ram, const vector<std::pair<string, string>>& sets, const Flags& flags, vector<string>& targets) {
     std::ifstream in(path, std::ios::binary);
     if (!in || fs::is_directory(path)) {
         std::cerr << path << ": cannot open this file\n";
@@ -82,6 +82,7 @@ static int build(const string& path, string base, const string& target, const ve
     src << in.rdbuf();
     Options o;
     o.target = target;
+    o.ram = ram;
     o.sets = sets;
     o.small = flags.small;
     o.debug = flags.sld;
@@ -102,7 +103,7 @@ static int build(const string& path, string base, const string& target, const ve
     }
     tell("warning", c.warnings);
     targets = c.targets;
-    if (!target.empty() && target != c.targets[0]) base += "-" + target; // the first machine gets the plain name
+    if (c.target != c.first) base += "-" + c.target; // the first machine gets the plain name
     string names;
     bool good = true;
     auto write = [&](const char* ext, const auto& data) {
@@ -117,7 +118,7 @@ static int build(const string& path, string base, const string& target, const ve
     write(".asm", c.asm_text());
     if (!flags.asm_only) {
         write(".z80", c.z80());
-        if (flags.sna && c.machine->banks <= 8) write(".sna", c.sna());
+        if (flags.sna && c.machine->banks() <= 8) write(".sna", c.sna());
         if (!c.paged) write(".tap", c.tap());
         if (flags.sld) write(".sld", c.sld()), write(".dbg", c.dbg());
         write(".map", c.map_text());
@@ -134,11 +135,12 @@ int main(int argc, char** argv) {
     find_prelude(argv[0]);
     vector<string> files;
     string target, base;
+    int ram = 0;
     vector<std::pair<string, string>> sets;
     Flags flags;
     for (int i = 1; i < argc; i++) {
         string a = argv[i];
-        if (a == "-o" || a == "--target" || a == "--set" || a == "--random") {
+        if (a == "-o" || a == "--target" || a == "--ram" || a == "--set" || a == "--random") {
             if (++i == argc) {
                 std::cerr << a << " needs a value\n";
                 return 2;
@@ -146,7 +148,13 @@ int main(int argc, char** argv) {
             string v = argv[i];
             if (a == "-o") base = v;
             else if (a == "--target") target = v;
-            else if (a == "--random") flags.random = atoi(v.c_str());
+            else if (a == "--ram") {
+                ram = atoi(v.c_str());
+                if (ram <= 0) {
+                    std::cerr << "--ram takes a size in K, like 512\n";
+                    return 2;
+                }
+            } else if (a == "--random") flags.random = atoi(v.c_str());
             else {
                 size_t e = v.find('=');
                 string value = e == v.npos ? "" : v.substr(e + 1);
@@ -169,11 +177,11 @@ int main(int argc, char** argv) {
     const string path = fs::path(files[0]).generic_string(); // with / on Windows too
     if (base.empty()) base = fs::path(path).replace_extension().string();
     vector<string> targets;
-    if (target != "all") return build(path, base, target, sets, flags, targets);
-    int code = build(path, base, "", sets, flags, targets);
+    if (target != "all") return build(path, base, target, ram, sets, flags, targets);
+    int code = build(path, base, "", ram, sets, flags, targets);
     for (size_t i = 1; i < targets.size() && !code; i++) {
         vector<string> same;
-        code = build(path, base, targets[i], sets, flags, same);
+        code = build(path, base, targets[i], ram, sets, flags, same);
     }
     return code;
 }

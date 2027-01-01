@@ -833,8 +833,8 @@ def constants_are_joined():
         assert e.var("bad") == 0, (ty, half[e.var("bad") - 1])
 
 
-def compiled(src, target=None, sets=None, path="<test>"):
-    c = Compiler(src, path, target, sets)
+def compiled(src, target=None, sets=None, path="<test>", ram=None):
+    c = Compiler(src, path, target, sets, ram)
     c.compile()
     return c
 
@@ -861,19 +861,30 @@ def high_banks_under_interrupts():
         ("scorpion256", (0, 1, 8, 9, 10, 13, 15)),
         ("pentagon512", (0, 1, 8, 16, 24, 21, 31)),
         ("pentagon1024", (0, 6, 8, 32, 16, 45, 63)),
+        ("tsconf", (0, 1, 8, 16, 24, 21, 31)),
+        ("evo", (0, 6, 8, 32, 16, 45, 63)),
+        ("scorpion1024", (0, 6, 8, 32, 16, 45, 63)),
+        ("kay256", (0, 1, 8, 9, 10, 13, 15)),
+        ("kay1024", (0, 6, 8, 32, 16, 45, 63)),
+        ("pentagon2048", (0, 6, 8, 32, 64, 77, 127)),
+        ("pentagon4096", (0, 32, 64, 128, 192, 173, 255)),
+        ("scorpion2048", (0, 8, 16, 24, 64, 77, 127)),
+        ("kay2048", (0, 8, 16, 32, 64, 77, 127)),
+        ("kay4096", (0, 32, 64, 128, 192, 173, 255)),
+        ("profi", (0, 6, 8, 32, 16, 45, 63)),
     ):
         b = banks
         for flips in ("", "  flip\n"):
             src = f"target {target}\nvar bad: u16 = 0\nvar hits: u16 = 0\nvar log: u8[{len(b)}]\n"
-            src += "".join(f"bank {n} {{ table t{n}: u8[1] = [{100 + n}] }}\n" for n in b)
-            same = lambda n: f"check(t{n}[0], {100 + n})"
+            src += "".join(f"bank {n} {{ table t{n}: u8[1] = [{(100 + n) % 256}] }}\n" for n in b)
+            same = lambda n: f"check(t{n}[0], {(100 + n) % 256})"
             src += f"""bank {b[2]} {{ fn far() -> u8 {{ return t{b[2]}[0] + 1 }} }}
 fn other() -> u8 {{ var r: u8 = 0
   with bank {b[3]} {{ r = t{b[3]}[0] }}
   return r }}
 interrupt fn isr() {{
   hits += 1
-{flips}  if hits & 1 != 0 {{ with bank {b[5]} {{ if t{b[5]}[0] != {100 + b[5]} {{ bad += 1 }} }} }} else {{ with bank {b[1]} {{ if t{b[1]}[0] != {100 + b[1]} {{ bad += 1 }} }} }}
+{flips}  if hits & 1 != 0 {{ with bank {b[5]} {{ if t{b[5]}[0] != {(100 + b[5]) % 256} {{ bad += 1 }} }} }} else {{ with bank {b[1]} {{ if t{b[1]}[0] != {(100 + b[1]) % 256} {{ bad += 1 }} }} }}
 }}
 fn check(a: u8, b: u8) {{ if a != b {{ critical {{ bad += 1 }} }} }}
 fn main() {{
@@ -882,7 +893,7 @@ fn main() {{
     {same(b[0])}
     with bank {b[2]} {{ {same(b[2])}
       check(far(), {101 + b[2]})
-      check(other(), {100 + b[3]})
+      check(other(), {(100 + b[3]) % 256})
       with bank {b[1]} {{ {same(b[1])}
         with bank {b[6]} {{ {same(b[6])} }}
         {same(b[1])} }}
@@ -893,18 +904,27 @@ fn main() {{
             c = compiled(src)
             e = Emu(c)
             storm(e, c.syms["finished"], random.Random(8))
-            assert list(e.peek(c.syms["_log"], len(b))) == [100 + n for n in b], target
+            assert list(e.peek(c.syms["_log"], len(b))) == [(100 + n) % 256 for n in b], target
             assert e.var("bad", 2) == 0 and e.var("hits", 2) > 500 and e.m.sp == c.stack, (target, flips)
-            assert e.port1 == 0 and e.port7 & ~8 == 0x10
+            assert e.port1 == (4 if "kay" in target else 0) and e.port2 == 0 and e.port7 & ~8 == 0x10
 
 
 @test
 def big_program_on_another_machine():
     rom = open(__import__("os").path.dirname(__import__("zx").__file__) + "/roms/Spectrum48.rom", "rb").read()
     for target, text, machines in (
-        ("scorpion256", "NEEDS A SCORPION 256K", (128, 512)),
-        ("pentagon512", "NEEDS A PENTAGON 512K", (128, 256)),
-        ("pentagon1024", "NEEDS A PENTAGON 1024K", (128, 256, 512)),
+        ("scorpion256", "NEEDS A SCORPION 256K", ("128", "pentagon512", "profi", "plus3")),
+        ("pentagon512", "NEEDS A PENTAGON 512K", ("128", "scorpion256", "profi")),
+        ("pentagon1024", "NEEDS A PENTAGON 1024K", ("128", "scorpion256", "pentagon512")),
+        ("scorpion1024", "NEEDS A SCORPION 1024K", ("128", "scorpion256", "pentagon1024")),
+        ("kay1024", "NEEDS A KAY 1024K", ("128", "kay256", "pentagon1024")),
+        ("pentagon2048", "NEEDS A PENTAGON 2048K", ("128", "pentagon512", "pentagon1024")),
+        ("pentagon4096", "NEEDS A PENTAGON 4096K", ("128", "pentagon1024", "pentagon2048")),
+        ("scorpion2048", "NEEDS A SCORPION 2048K", ("128", "scorpion256", "scorpion1024")),
+        ("kay2048", "NEEDS A KAY 2048K", ("128", "kay256", "kay1024")),
+        ("kay4096", "NEEDS A KAY 4096K", ("128", "kay1024", "kay2048")),
+        ("profi", "NEEDS A PROFI 1024K", ("128", "scorpion256", "pentagon1024")),
+        ("evo", "NEEDS A ZX EVOLUTION", ("128", "pentagon512", "tsconf")),
     ):
         c = compiled(
             f"target {target}\nbank 12 {{ table t: u8[1] = [3] }}\nvar x: u8 = 0\nfn main() {{ with bank 12 {{ x = t[0] }} }}"
@@ -942,27 +962,39 @@ def z80_snapshot():
         sp = c.stack - 0x4000
         assert len(ram) == 0xC000 and ram[:sp] == s[27 : 27 + sp - 2] + b"\0\0" and ram[sp:] == s[27 + sp :]
         assert f[8] | f[9] << 8 == c.stack
-    for target, number, banks in (
-        ("128", 4, 8),
-        ("pentagon128", 9, 8),
-        ("scorpion256", 10, 16),
-        ("pentagon512", 9, 32),
-        ("pentagon1024", 9, 64),
+    for target, number, banks, port in (  # port $1FFD, $DFFD or $EFF7
+        ("128", 4, 8, 0),
+        ("plus3", 7, 8, 4),
+        ("pentagon128", 9, 8, 0),
+        ("atm2", 65, 8, 0),
+        ("scorpion256", 10, 16, 0),
+        ("kay256", 66, 16, 4),
+        ("pentagon512", 9, 32, 0),
+        ("tsconf", 67, 32, 0),
+        ("pentagon1024", 9, 64, 16),
+        ("evo", 68, 64, 16),
+        ("scorpion1024", 10, 64, 0),
+        ("kay1024", 66, 64, 4),
+        ("pentagon2048", 9, 128, 16),
+        ("pentagon4096", 9, 256, 16),
+        ("scorpion2048", 10, 128, 0),
+        ("kay4096", 66, 256, 4),
+        ("profi", 64, 64, 0),
     ):
         c = compiled(
             f"target {target}\nbank {banks - 1} {{ table t: u8[3] = [$ED, $ED, 9] }}\nvar x: u8[3]\n"
             f"fn main() {{ with bank {banks - 1} {{ for i in 0..3 {{ x[i] = t[i] }} }} }}"
         )
         f = c.z80()
-        assert f[6:8] == b"\0\0" and f[30:32] == b"\x37\0" and f[34] == number and f[35] == 0x10 and f[86] == 0
+        assert f[6:8] == b"\0\0" and f[30:32] == b"\x37\0" and f[34] == number and f[35] == 0x10 and f[86] == port
         pages, i = {}, 87
         while i < len(f):
             n = f[i] | f[i + 1] << 8
-            pages[f[i + 2] - 3] = unpack(f[i + 3 : i + 3 + n])
+            pages[(f[i + 2] - 3) % 256] = unpack(f[i + 3 : i + 3 + n])
             i += 3 + n
         assert sorted(pages) == list(range(banks)) and all(len(p) == 16384 for p in pages.values())
         e = Emu(c)
-        e.banks = [bytearray(pages.get(b, bytes(16384))) for b in range(64)]
+        e.banks = [bytearray(pages.get(b, bytes(16384))) for b in range(256)]
         e.m.set_memory_block(0x4000, pages[5] + pages[2] + pages[0])
         e.m.pc, e.m.sp = f[32] | f[33] << 8, f[8] | f[9] << 8
         assert e.run(3, c.syms["finished"]) is not None and bytes(e.peek(c.syms["_x"], 3)) == b"\xed\xed\x09"
@@ -1012,7 +1044,7 @@ fn main() {
 
     m = "fn main() { }"
     fails("cannot find", src, "48")
-    fails("not for 'pentagon'", src, "pentagon")
+    fails("not for 'pentagon', only for 128, scorpion256, 48", src, "pentagon")
     fails("not for '128'", m, "128")
     fails("unknown target 'zx81'", "target 48, zx81\n" + m)
     fails("already a target", "target 48\ntarget 128\n" + m)
@@ -1025,6 +1057,65 @@ fn main() {
     fails("inside when", "when 1 { target 128 }\n" + m)
     fails("defined twice", "var y: u8 = 0\nwhen 1 { var y: u8 = 0 }\n" + m)
     fails("desynchronise", "target scorpion256\nfn main() { out $1FFD, 0 }")
+
+
+@test
+def memory_sizes():
+    """ram N: at least that much on every machine"""
+    built = lambda head, target=None, ram=None: compiled(head + "\nfn main() { }", target, ram=ram).machine
+
+    def fails(want, *a):
+        try:
+            built(*a)
+        except CompileError as x:
+            assert want in x.msg, x.msg
+            print("   ", x.line, x.msg)
+            return
+        raise AssertionError("expected an error: " + want)
+
+    for head, options, want in (
+        ("target pentagon", (), "pentagon128"),
+        ("target scorpion", (), "scorpion256"),
+        ("target kay\nram 128", (), "kay256"),
+        ("ram 512\ntarget pentagon, scorpion, kay, evo, tsconf", (), "pentagon512"),
+        ("target pentagon, scorpion, kay, evo, tsconf\nram 512", ("scorpion",), "scorpion1024"),
+        ("target pentagon, scorpion, kay, evo, tsconf\nram 512", ("evo",), "evo"),
+        ("target pentagon, scorpion, kay, evo, tsconf\nram 512", ("tsconf",), "tsconf"),
+        ("target pentagon\nram 128, 512, 1024", (), "pentagon128"),
+        ("target pentagon\nram 128, 512, 1024", (None, 1024), "pentagon1024"),
+        ("target pentagon\nram 128, 512, 1024", ("pentagon512",), "pentagon512"),
+        ("target pentagon, scorpion\nram 128, 512", ("scorpion", 512), "scorpion1024"),
+        ("target pentagon, scorpion\nram 128, 512", ("scorpion", 1024), "scorpion1024"),
+        ("target scorpion\nram 128, 256", (None, 256), "scorpion256"),
+        ("target 48, 128\nram 48, 128", (None, 128), "128"),
+        ("target 128, pentagon\nram 128, 512", (None, 512), "pentagon512"),
+        ("target pentagon512, scorpion\nram 1024", (), "pentagon512"),
+        ("ram 48", (), "48"),
+    ):
+        assert built(head, *options) == want, (head, options, want)
+    fails("needs 2048K, and the target profi has at most 1024K", "target pentagon, profi\nram 2048")
+    fails("needs 128K, and the target 48 has at most 48K", "target 48, 128\nram 128")
+    fails("not for 1024K, only for pentagon128, pentagon512", "target pentagon\nram 128, 512", None, 1024)
+    fails("not for 'scorpion' with 512K, only for pentagon128, pentagon512", "target pentagon\nram 128, 512", "scorpion", 512)
+    fails("unknown target 'pentagon300'", "target pentagon300")
+    fails("already a ram line", "target pentagon\nram 128\nram 512")
+    fails("inside when", "target pentagon\nwhen 1 { ram 512 }")
+    fails("sizes in K", "target pentagon\nram big")
+    fails("no bank 9 to use on the Pentagon 128K: 0, 1, 3, 4, 6, 7 (", "target pentagon\nram 128, 512\nbank 9 { var a: u8 = 0 }")
+    src = """target pentagon, scorpion
+ram 128, 512
+when BANKS > 8 { bank 9 { table t: u8[1] = [9] } } else { table t: u8[1] = [1] }
+when MACHINE == SCORPION { const M = 2 } else when MACHINE == PENTAGON { const M = 1 }
+var x: u8[3]
+fn main() {
+    x[0] = M
+    if BANKS > 8 { with bank 9 { x[1] = t[0] } } else { x[1] = t[0] }
+    x[2] = BANKS
+}"""
+    for target, ram, want in (("pentagon", 128, [1, 1, 8]), ("pentagon", 512, [1, 9, 32]), ("scorpion", 128, [2, 9, 16]), ("scorpion", 512, [2, 9, 64])):
+        c = compiled(src, target, ram=ram)
+        e = Emu(c)
+        assert e.run(3, c.syms["finished"]) is not None and list(e.peek(c.syms["_x"], 3)) == want, (target, ram)
 
 
 @test
@@ -1044,7 +1135,14 @@ def command_line():
         assert new() == {"z" + x for x in (".asm", ".z80", ".tap", ".map", "-128.asm", "-128.z80", "-128.map",
                                           "-scorpion256.asm", "-scorpion256.z80", "-scorpion256.map")}  # fmt: skip
         assert run("g.bri", "--asm-only").returncode == 0 and new() == {"g.asm"}
-        for bad in (["g.bri", "--target", "tr-dos"], ["g.bri", "--set", "Q=1"], ["g.bri", "--wrong"], ["g.bri", "-o"]):
+        for head, want in (("target scorpion, pentagon\nram 128, 512", ("", "-scorpion1024", "-pentagon128", "-pentagon512")), ("target pentagon, scorpion", ("", "-scorpion"))):
+            open(d + "/g.bri", "w").write(head + "\nfn main() { }\n")
+            assert run("g.bri", "--target", "all").returncode == 0
+            assert new() == {"g" + w + x for w in want for x in (".asm", ".z80", ".map")}
+        open(d + "/g.bri", "w").write("target pentagon, scorpion\nram 128, 512\nfn main() { }\n")
+        assert run("g.bri", "--target", "all", "--ram", "512").returncode == 0
+        assert new() == {"g" + w + x for w in ("-pentagon512", "-scorpion1024") for x in (".asm", ".z80", ".map")}
+        for bad in (["g.bri", "--ram", "big"], ["g.bri", "--ram", "2048"], ["g.bri", "--target", "tr-dos"], ["g.bri", "--set", "Q=1"], ["g.bri", "--wrong"], ["g.bri", "-o"]):
             r = run(*bad)
             assert r.returncode and r.stderr and not new(), bad
 
@@ -1933,6 +2031,45 @@ def exact_times():
 
 
 @test
+def even_times():
+    """On the Scorpion every instruction begins at an even T-state, which the emulator does not know"""
+
+    def time(c, **values):
+        e = Emu(c, irq=False)
+        for n, v in values.items():
+            e.m.memory[c.syms["_" + n]] = v
+        for a in range(c.org, c.org + len(c.bytes["fixed"])):
+            e.m.set_breakpoint(a)
+        t, seen = 0, []
+        while len(seen) < 2:
+            n = len(e.ports)
+            pc, e.m.ticks_to_stop = e.m.pc, 1000
+            e.m.clear_breakpoint(pc)
+            e.m.run()  # one instruction
+            e.m.set_breakpoint(pc)
+            took = 1000 - e.m.ticks_to_stop
+            t += (took + 1) & ~1
+            if e.peek(pc, 2) == b"\xed\xb0":  # ldir ran to its end here: 21T for each byte but the last
+                t += took // 21
+            seen += [t] * len([p for p, v in e.ports[n:] if p & 255 == 254])
+        return seen[1] - seen[0]
+
+    for n in (4, 8, 10, 12, 14, 16, 18, 20, 30, 34, 36, 38, 40, 42, 44, 100, 102, 4100, 5000, 30002):
+        assert time(build(f"target scorpion256\nfn main() {{ border 1\n exact {n} {{ }}\n border 2 }}")) == n + 20, n
+    c = build(lines("""target scorpion256, 48
+        var x: u8 = 0  var v: u8[9]  var w: u8[9]
+        fn f(a: u8) { exact 900 { if a > 3 && a != 9 { v[3] = a } } }
+        fn main() { border 1  exact 9000 {
+            repeat 5 { if x & 1 != 0 { v[1] += x } else if x > 8 { x = 3 } }
+            match x { 0, 7 { v[2] = 1 }  1..6 { v[2] = 3  v[4] = 9 } }
+            copy(&w, &v, 9)  f(x)
+        }  border 2 }"""))
+    assert {time(c, x=x) for x in (0, 1, 2, 7, 9, 10, 200)} == {9020}
+    for n, m in ((6, "2T are too few"), (9, "1T are too few")):
+        err(f"target scorpion256\nvar a: u8 = 1\nfn main() {{ exact {n} {{ }} }}", "too few")
+
+
+@test
 def waiting_for_the_beam():
     body = "loop { wait frame  if n > 3 { n = 0 }  wait until 9000  border 2 }"
     src = lines(f"var n: u8 = 0\ninterrupt fn i() {{ n += 1 }}\nfn main() {{ {body} }}")
@@ -1948,8 +2085,8 @@ def waiting_for_the_beam():
     err("var n: u8 = 0\ninterrupt fn i() { n += 1 }\nfn main() { wait frame\n wait until 40 }", "already")
     err("var n: u8 = 0\ninterrupt fn i() { if n > 1 { n = 0 } else { n += 1 } }\nfn main() { wait frame\n wait until 9000 }", "always takes the same time")
     err("fn main() { wait frame\n wait until 90000 }", "T-states")
-    for target, line in (("48", 224), ("128", 228), ("pentagon128", 224), ("scorpion256", 224), ("pentagon512", 224)):
-        Compiler(f"target {target}\nconst A = LINE_T\nvar a: u8 = 0\nassert A == {line} && SCREEN_T > 14000 && FRAME_T > 69000\nfn main() {{ a = A\n print LINE_T at 1, 1 digits 3 }}", "t.bri").compile()
+    for target, line in (("48", 224), ("128", 228), ("plus3", 228), ("pentagon128", 224), ("scorpion256", 224), ("kay256", 224), ("profi", 224), ("atm2", 224), ("evo", 224)):
+        Compiler(f"target {target}\nconst A = LINE_T\nvar a: u8 = 0\nassert A == {line} && SCREEN_T > 12000 && FRAME_T > 69000\nfn main() {{ a = A\n print LINE_T at 1, 1 digits 3 }}", "t.bri").compile()
 
 
 @test

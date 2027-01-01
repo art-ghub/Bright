@@ -11,7 +11,7 @@ struct Token {
     Val v = {};
 };
 
-const std::unordered_set<string_view> DECLARATIONS = {"target", "when",  "memory", "import", "const", "enum",      "bits",   "var", "table",
+const std::unordered_set<string_view> DECLARATIONS = {"target", "ram", "when",  "memory", "import", "const", "enum",      "bits",   "var", "table",
                                                       "struct", "sprite", "font",   "bank",   "interrupt", "inline", "fn",  "assert"};
 
 bool digit(char c) { return c >= '0' && c <= '9'; }
@@ -359,6 +359,15 @@ class Parser {
             Decl* d = make(Decl::TARGET, ln);
             do {
                 d->targets.push_back(tok().k == 'n' ? tok().v.text() : *tok().t);
+                i++;
+            } while (accept(","));
+            return {d};
+        }
+        if (w == "ram") { // in K
+            Decl* d = make(Decl::RAM, ln);
+            do {
+                if (tok().k != 'n' || tok().v.num() < 16 || tok().v.num() > 4096) err("ram takes sizes in K, from 48 to 4096, like \"ram 128, 512\"");
+                d->targets.push_back(tok().v.text());
                 i++;
             } while (accept(","));
             return {d};

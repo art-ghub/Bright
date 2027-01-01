@@ -157,7 +157,7 @@
         },
         {
           "name": "keyword.declaration.bright",
-          "match": "^\\s*\\b(?:target|when|memory|bank|org)\\b|\\b(?:interrupt|inline|fn|var|table|const|struct|enum|bits|sprite|font)\\b"
+          "match": "^\\s*\\b(?:target|when|memory|bank|org)\\b|^\\s*ram(?=\\s+\\d)|\\b(?:interrupt|inline|fn|var|table|const|struct|enum|bits|sprite|font)\\b"
         },
         {
           "name": "keyword.other.option.bright",
@@ -199,11 +199,11 @@
       "patterns": [
         {
           "name": "constant.language.bright",
-          "match": "\\b(?:true|false|BLACK|BLUE|RED|MAGENTA|GREEN|CYAN|YELLOW|WHITE|BRIGHT|FLASH|MIRROR|UPSIDE|TARGET|BANKS|MACHINE|FRAME_T|LINE_T|SCREEN_T|SPECTRUM48|SPECTRUM128|PENTAGON128|SCORPION256|PENTAGON512|PENTAGON1024)\\b"
+          "match": "\\b(?:true|false|BLACK|BLUE|RED|MAGENTA|GREEN|CYAN|YELLOW|WHITE|BRIGHT|FLASH|MIRROR|UPSIDE|TARGET|BANKS|MACHINE|FRAME_T|LINE_T|SCREEN_T|SPECTRUM48|SPECTRUM128|PLUS3|PENTAGON|SCORPION|KAY|PROFI|ATM2|EVO|TSCONF)\\b"
         },
         {
           "name": "constant.language.bright",
-          "match": "\\b(?:pentagon128|scorpion256|pentagon512|pentagon1024)\\b"
+          "match": "\\b(?:plus3|pentagon(?:128|512|1024|2048|4096)?|scorpion(?:256|1024|2048)?|kay(?:256|1024|2048|4096)?|profi|atm2|evo|tsconf)\\b"
         },
         {
           "name": "variable.other.constant.bright",

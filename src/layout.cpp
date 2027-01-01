@@ -430,8 +430,8 @@ Lines Compiler::data(Decl* g) {
 
 /** Startup code: stop with a message if a high bank is the same memory as bank 0.
  *  Interrupts are off. On an ordinary 128K port $1FFD acts as $7FFD, so $1FFD is always written first.
- *  Bit 5 of $7FFD may lock paging on a smaller machine, so it is tried last: the program stops then
- *  anyway, with bank 0 and the right ROM in place. */
+ *  Bit 5 of $7FFD may lock paging on a smaller machine: that test fails then, and the program stops with
+ *  bank 0 and the right ROM in place. */
 Lines Compiler::memory_check() {
     Lines out;
     using Code = vector<string>;
@@ -440,17 +440,21 @@ Lines Compiler::memory_check() {
     };
     Code begin, bank0;
     vector<Code> tests;
-    if (machine->high_port) {
-        begin = {"ld c,$FD"};
-        bank0 = {"ld b,$1F", "ld a,0", "out (c),a", "ld b,$7F", "ld a,$10", "out (c),a"};
-        tests = {{"ld b,$1F", "ld a,$10", "out (c),a", "ld b,$7F", "out (c),a"}};
-    } else {
-        // 0 is the state after a reset, and allows more than 128K
-        if (std::find(machine->high_bits.begin(), machine->high_bits.end(), 5) != machine->high_bits.end()) begin = {"xor a", "ld bc,$EFF7", "out (c),a"};
-        begin.push_back("ld bc,$7FFD");
-        bank0 = {"ld a,$10", "out (c),a"};
-        for (int b : machine->high_bits) tests.push_back({"ld a," + fmt(0x10 | 1 << b), "out (c),a"});
-    }
+    auto more = [](Code& c, const Code& x) { c.insert(c.end(), x.begin(), x.end()); };
+    bool other = machine->pages(0);
+    auto set = [&](int bank) -> Code {
+        Code c;
+        if (!other) return {"ld a," + fmt(0x10 | machine->port_bits(bank)), "out (c),a"};
+        for (size_t i = 0; i < machine->ports.size(); i++)
+            more(c, {"ld b," + fmt(machine->ports[i].address >> 8), "ld a," + fmt(machine->port_value(i, bank)), "out (c),a"});
+        more(c, {"ld b,$7F", "ld a," + fmt(0x10 | machine->port_bits(bank)), "out (c),a"});
+        return c;
+    };
+    // port $EFF7: bit 2 is 0, allow more than 128K. Bit 4 is 1, normal speed
+    if (machine->unlocks) begin = {"ld a,$10", "ld bc,$EFF7", "out (c),a"};
+    begin.push_back(other ? "ld c,$FD" : "ld bc,$7FFD");
+    bank0 = set(0);
+    for (size_t i = 0; i < machine->bits.size(); i++) tests.push_back(set(8 << i));
     add({"ld hl,$C000"});
     add(begin);
     for (size_t i = 0; i < tests.size(); i++) {
@@ -492,7 +496,7 @@ void Compiler::layout() {
                                 "ld ($" + hex(vb * 257) + "),a", "ld hl," + irq->label, "ld ($" + hex(vb * 257 + 1) + "),hl", "ld a,$" + hex(pg, 2), string("ld i,a"), string("im 2")})
             add(s);
     if (paged) {
-        if (machine->banks > 8) append(fixed, memory_check());
+        if (machine->banks() > 8) append(fixed, memory_check());
         add("ld a,(port_7ffd)");
         add("ld bc,$7FFD");
         add("out (c),a");
@@ -585,7 +589,8 @@ void Compiler::layout() {
     }
     if (paged) {
         append(fixed, {Lab("port_7ffd"), Data("db $10"), Lab("back_hi"), Data("db $80")});
-        if (machine->high_port) append(fixed, {Lab("port_1ffd"), Data("db 0")});
+        for (size_t i = 0; i < machine->ports.size(); i++)
+            if (machine->pages(i)) append(fixed, {Lab(machine->port_copy(i)), Data("db " + fmt(machine->ports[i].base))});
     }
     for (auto& i : order)
         for (auto& [l, n] : i->mem)

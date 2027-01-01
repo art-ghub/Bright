@@ -3,7 +3,7 @@
     "displayName": "Bright",
     "description": "The Bright language for the ZX Spectrum: compiler, projects, building, navigation, and debugging with DeZog",
     "publisher": "bazarkin",
-    "version": "0.1.1",
+    "version": "0.1.2",
     "license": "MIT",
     "icon": "icon.png",
     "engines": {
@@ -69,7 +69,7 @@
                     },
                     "target": {
                         "type": "string",
-                        "description": "The machine: 48, 128, pentagon128, scorpion256, pentagon512, pentagon1024 or all"
+                        "description": "The machine: 48, 128, plus3, pentagon, scorpion, kay, profi, atm2, evo, tsconf or all. With its memory when the source has several sizes: pentagon512"
                     },
                     "args": {
                         "type": "array",

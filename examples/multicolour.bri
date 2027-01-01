@@ -4,14 +4,28 @@
 //
 // SPACE goes on to the next effect.
 
-target 48, 128, pentagon128, scorpion256
+target 48, 128, plus3, pentagon, scorpion, kay, profi, atm2
 
 const LEFT = 8          // the first of the 16 columns
+
+// The Scorpion begins every instruction at an even T-state, so push takes 12T there instead of 11T.
+// 16 columns would need 232T of the 224T that a line has, and there is less time to choose the rows.
+when MACHINE == SCORPION {
+    const PAIRS = 7     // 14 columns
+    const LINES = 176
+    const ROW_T = 146   // what choosing a row takes, about
+} else {
+    const PAIRS = 8
+    const LINES = 192
+    const ROW_T = 130
+}
+
+const MID = PAIRS * 2   // the middle of a row, in dots: a cell has two
 const EFFECTS = 3
 
 // The picture: each scan line shows a row of 16 colours from anywhere in memory.
 // All effects do nothing but choose rows.
-var rows: u8*[192]
+var rows: u8*[LINES]
 table black: u8[16] = |i| 0
 
 var effect: u8 = 0
@@ -65,6 +79,7 @@ fn dots(row: u8*, x: u8, end: u8, colour: u8) {
 
 table column_at: u8*[TURN * 2] split = |i| &column + i * 16
 table tile: u8[256] aligned = |i| (i & 16) * 8     // the other colours for every second 16 lines
+table edge: u8[256] aligned = |i| round(sin(i * 6.28318 / 256) * (MID - 1)) + MID
 table sides: u8[8] = [RED | BRIGHT, YELLOW | BRIGHT, BLUE | BRIGHT, CYAN | BRIGHT, MAGENTA | BRIGHT, WHITE | BRIGHT, GREEN | BRIGHT, YELLOW | BRIGHT]
 
 fn make_column() {
@@ -73,9 +88,9 @@ fn make_column() {
         for turn in 0..TURN {
             var angle: u8 = turn + turn
             for side in 0..4 {
-                var x: u8 = u8(wave[angle] >> 3) + 16
+                var x: u8 = edge[angle]
                 angle += 64
-                var end: u8 = u8(wave[angle] >> 3) + 16
+                var end: u8 = edge[angle]
                 if x < end {        // otherwise it is on the far side
                     dots(row, x, end, sides[side + side + other])
                     dot(row, x, BLACK)
@@ -89,7 +104,7 @@ fn make_column() {
 inline fn twist(last: u8, lines: u8) {
     var more: i16 in shadow de = wave[time]     // how far each line is turned against the one below
     var angle: u16 in shadow hl = word(time, 0)
-    angle += more * (192 - last)
+    angle += more * (LINES - last)
     var y: u8 in e = time + last
     stack &rows + u16(last) * 2 {
         repeat lines in b {
@@ -161,7 +176,7 @@ fn make_sea() {
             var colour: u8 = YELLOW | BRIGHT
             if i > 20 && y & 1 != 0 || i > 36 { colour = RED | BRIGHT }
             if i > 36 && y & 1 != 0 { colour = YELLOW | BRIGHT }
-            if i < 18 || i & 7 > (i - 10) >> 4 { dots(row, 16 - w, 16 + w, colour) }
+            if i < 18 || i & 7 > (i - 10) >> 4 { dots(row, MID - w, MID + w, colour) }
         }
         row += 16
     }
@@ -191,30 +206,40 @@ inline fn waves(last: u8, lines: u8) {
     }
 }
 
-inline fn clouds() {
-    var row: u16 = u16(&sky) + HORIZON * 16
-    stack &rows + HORIZON * 2 {
-        repeat HORIZON in b {
+inline fn clouds(last: u8, lines: u8) {
+    var row: u16 = u16(&sky) + u16(last) * 16
+    stack &rows + u16(last) * 2 {
+        repeat lines in b {
             row -= 16
             push row
         }
     }
 }
 
+// Everything here is a constant, so only one of the three gets into the program.
+inline fn sunset(last: u8, lines: u8) {
+    if last <= HORIZON { clouds(last, lines) }
+    else if last - HORIZON >= lines { waves(last, lines) }
+    else {
+        waves(last, last - HORIZON)
+        clouds(HORIZON, lines - (last - HORIZON))
+    }
+}
+
 // ---- the time of a frame
 
-// The picture takes 192 lines of it. The rows of the next one are chosen before and after the interrupt,
+// The picture takes LINES lines of it. The rows of the next one are chosen before and after the interrupt,
 // in two parts. They are written with push, so each part begins at its last line.
-const AFTER = FRAME_T - SCREEN_T - 192 * LINE_T      // from the end of the picture to the interrupt
-const LOWER = int((AFTER - 1000) / 130)              // lines whose rows are chosen in that time
-const UPPER = 192 - LOWER                            // and between the interrupt and the picture
+const AFTER = FRAME_T - SCREEN_T - LINES * LINE_T     // from the end of the picture to the interrupt
+const LOWER = int((AFTER - 1000) / ROW_T)            // lines whose rows are chosen in that time
+const UPPER = LINES - LOWER                          // and between the interrupt and the picture
 
 // Before it: whatever the worst case is, it has to fit, or the program does not compile.
 fn choose_lower() budget AFTER - 700 {
     match effect {
-        0    { twist(192, LOWER) }
-        1    { boil(192, LOWER) }
-        else { waves(192, LOWER) }
+        0    { twist(LINES, LOWER) }
+        1    { boil(LINES, LOWER) }
+        else { sunset(LINES, LOWER) }
     }
 }
 
@@ -225,10 +250,7 @@ fn choose_upper() {
         match effect {
             0 { twist(UPPER, UPPER) }
             1 { boil(UPPER, UPPER) }
-            else {
-                waves(UPPER, UPPER - HORIZON)
-                clouds()
-            }
+            else { sunset(UPPER, UPPER) }
         }
     }
 }
@@ -238,9 +260,9 @@ fn choose_upper() {
 fn show() {
     wait frame
     choose_upper()
-    stack attr(LEFT + 16, 0) {
+    stack attr(LEFT + PAIRS * 2, 0) {
         wait until SCREEN_T - 228
-        unroll 192 as y {
+        unroll LINES as y {
             exact LINE_T {
                 sp = rows[y]
                 var a: u16 in hl = pop()
@@ -250,9 +272,10 @@ fn show() {
                 var e: u16 in shadow de = pop()
                 var f: u16 in shadow bc = pop()
                 var g: u16 in ix = pop()
-                var h: u16 in iy = pop()
-                sp = attr(LEFT + 16, y / 8)
-                push h
+                var h: u16 in iy
+                if PAIRS == 8 { h = pop() }
+                sp = attr(LEFT + PAIRS * 2, y / 8)
+                if PAIRS == 8 { push h }
                 push g
                 push f
                 push e
@@ -289,11 +312,11 @@ fn main() {
     print "SUNSET" at 25, 12
     print "SPACE" at 25, 21
     print "NEXT" at 25, 22
-    for y in 0..192 { fill(scr(LEFT * 8, y), 16, 0b00001111) }
+    for y in 0..LINES { fill(scr(LEFT * 8, y), 16, 0b00001111) }
     make_column()
     make_plasma()
     make_sea()
-    for y in 0..192 { rows[y] = &black }
+    for y in 0..LINES { rows[y] = &black }
 
     var held: bool = false
     loop {

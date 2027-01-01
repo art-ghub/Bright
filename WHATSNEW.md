@@ -1,5 +1,31 @@
 # What's new in Bright
 
+## 0.1.2
+
+**Memory has its own line**
+
+- `target` names the machines and `ram` the memory: `target pentagon, scorpion` and `ram 512`. Each machine gets its smallest size that is big enough.
+- `ram 128, 512` builds the program for both, and `--ram 512` chooses one.
+- `MACHINE` is only the platform now: `PENTAGON` and `SCORPION` instead of `PENTAGON512` and `SCORPION256`. Use `BANKS` for the size. Names like `pentagon512` still work in `target` and `--target`.
+
+**More machines**
+
+- `plus3`, for programs that depend on time. It is also for the +2A.
+- The Pentagon with 2048K and 4096K, the Scorpion with 1024K and 2048K, and the KAY with 256K to 4096K.
+- `profi`, with all its banks.
+- `evo` and `tsconf`, the two configurations of the ZX Evolution.
+- `atm2`, as a 128K with its own timing.
+
+**Scorpion**
+
+- It begins every instruction at an even T-state, and the compiler did not know that. Code in `exact` was up to 10% slower than it said, and so was the report. Both are right now. A program that only just fitted its `budget` may not fit any more.
+- `SCREEN_T` is 14344 instead of 14335.
+
+**Other things**
+
+- Programs for the Pentagon 1024K no longer turn on the turbo mode of machines that have one.
+- `examples/multicolour.bri` runs on 8 machines, and `examples/banks.bri` on 7, in 11 sizes.
+
 ## 0.1.1
 
 **Code that keeps time with the electron beam**

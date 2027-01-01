@@ -29,8 +29,8 @@
         {
             "id": "machine",
             "type": "pickString",
-            "description": "Built with --target",
-            "options": ["pentagon128", "scorpion256", "pentagon512", "pentagon1024"]
+            "description": "The end of the file name, after the -",
+            "options": ["plus3", "pentagon", "pentagon512", "pentagon1024", "pentagon2048", "pentagon4096", "scorpion", "scorpion1024", "scorpion2048", "kay", "kay1024", "kay2048", "kay4096", "profi", "atm2", "evo", "tsconf"]
         }
     ]
 }
