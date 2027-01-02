@@ -397,6 +397,10 @@ class Gen:
         return "\n".join(o + ["fn main() {"] + s.stmts(R.randrange(3, 8), 1, 0, False) + ["}"]) + "\n"
 
 
+# for another machine than the 48K: TARGET=next python3 tests/fuzz.py ...
+TARGET = f"target {os.environ['TARGET']}\n" if os.environ.get("TARGET") else ""
+
+
 def one(seed):
     global PIN
     R.seed(seed)
@@ -409,6 +413,7 @@ def one(seed):
             "var ticks: u8 = 0\nvar noise: u16 = 1\ninterrupt fn tick() { ticks += 1\n noise = noise * 5 + ticks }\n"
             + src
         )
+    src = TARGET + src
     try:
         c = Compiler(src, f"{seed}.bri")
         c.compile()
@@ -452,7 +457,7 @@ def one(seed):
         raise Exception(f"seed {seed}: did not finish")
     bad = (
         []
-        if used <= c.main.w + 60 + (5700 + (e.frames + 1) * (c.irq.w + 30) if irq else 0)
+        if used <= c.main.w + 60 + (4000 if TARGET else 0) + (5700 + (e.frames + 1) * (c.irq.w + 30) if irq else 0)
         else [("bound", used, c.main.w)]
     )
     for n, t in ref.ty.items():

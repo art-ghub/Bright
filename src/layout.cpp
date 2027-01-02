@@ -157,7 +157,7 @@ Lines peephole(Lines out) {
             string t = l.in->text;
             size_t n1 = next(j + 1), n2 = n1 < out.size() ? next(n1 + 1) : n1, n3 = n2 < out.size() ? next(n2 + 1) : n2;
             const string &a = text(n1, 'i'), &b = text(n2, 'i'), &c = text(n3, 'i'), &la = text(n1, 'l'), &lb = text(n2, 'l');
-            if (t == "exx" && a == "exx") {
+            if ((t == "exx" || t == "ex de,hl") && a == t) {
                 skip.insert(n1);
                 changed = true;
                 continue;
@@ -444,6 +444,7 @@ Lines Compiler::memory_check() {
     bool other = machine->pages(0);
     auto set = [&](int bank) -> Code {
         Code c;
+        if (machine->z80n) return {"nextreg $56," + fmt(2 * bank)};
         if (machine->whole) return {"ld bc,$" + hex(machine->ports[0].address), "ld a," + fmt(bank), "out (c),a"};
         if (!other) return {"ld a," + fmt(0x10 | machine->port_bits(bank)), "out (c),a"};
         for (size_t i = 0; i < machine->ports.size(); i++)
@@ -492,7 +493,8 @@ void Compiler::layout() {
     auto add = [&](const string& s) { fixed.push_back(I(s)); };
     add("di");
     add("ld sp,$" + hex(stack));
-    if (machine->whole) add("ld iy,$5C3A"); // an .spg does not set it, and the interrupt of the ROM needs it
+    if (machine->z80n) add("nextreg $07,0"); // 3.5 MHz, a program begins with 28
+    else if (machine->whole) add("ld iy,$5C3A"); // an .spg does not set it, and the interrupt of the ROM needs it
     if (irq)
         for (const string& s : {"ld hl,$" + hex(pg, 2) + "00", "ld de,$" + hex(pg, 2) + "01", string("ld bc,256"), "ld (hl),$" + hex(vb, 2), string("ldir"), string("ld a,$C3"),
                                 "ld ($" + hex(vb * 257) + "),a", "ld hl," + irq->label, "ld ($" + hex(vb * 257 + 1) + "),hl", "ld a,$" + hex(pg, 2), string("ld i,a"), string("im 2")})
@@ -502,6 +504,7 @@ void Compiler::layout() {
         add("ld a,(port_7ffd)");
         add("ld bc,$7FFD");
         add("out (c),a");
+        if (machine->z80n) add("nextreg $56,0"), add("nextreg $57,1"); // the port may have bits of a bank in another one
     }
     if (tables) add("call " + tables->label);
     if (!quiet) add("ei");
@@ -514,6 +517,15 @@ void Compiler::layout() {
     std::stable_sort(order.begin(), order.end(), [](const InstP& a, const InstP& b) { return (a->mode == Mode::ISR) < (b->mode == Mode::ISR); });
     quick_save();
     for (auto& i : order) i->final = peephole(i->out);
+    if (machine->z80n) { // the function for mul() is there in case that its registers are not free, which is rare
+        auto called = [&](const InstP& f) {
+            for (auto& i : order)
+                for (auto& l : i->final)
+                    if (i != f && (l.k == 'i' || l.k == 'd') && ends(l.text(), f->label)) return true;
+            return false;
+        };
+        order.erase(std::remove_if(order.begin(), order.end(), [&](const InstP& i) { return *i->f->n == "mul" && i->f->file->path == "prelude.bri" && !called(i); }), order.end());
+    }
     vector<InstP> line = in_line();
     keep_times(line);
     if (opt.small) share_endings(line);

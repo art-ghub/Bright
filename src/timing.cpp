@@ -163,7 +163,7 @@ struct Walk {
                 bytes = -1;
                 continue;
             }
-            for (const char* x : {"ldir", "lddr", "cpir", "cpdr", "otir", "otdr", "inir", "indr"})
+            for (const char* x : {"ldir", "lddr", "ldpirx", "cpir", "cpdr", "otir", "otdr", "inir", "indr"})
                 if (starts(s, x)) err(i, repr(s) + " runs for a time that is not known here");
             if (!jr && !jp && !djnz) {
                 t += m.time(l.in->t);

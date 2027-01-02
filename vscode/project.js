@@ -9,6 +9,7 @@ const PLATFORMS = {
     48: [[48], "Spectrum 48K"], 128: [[128], "Spectrum 128K"], plus3: [[128], "Spectrum +3"],
     pentagon: [[128, 512, 1024, 2048, 4096], "Pentagon"], scorpion: [[256, 1024, 2048], "Scorpion"], kay: [[256, 1024, 2048, 4096], "KAY"],
     profi: [[1024], "Profi 1024K"], atm2: [[128], "ATM Turbo 2"], evo: [[1024], "ZX Evolution"], tsconf: [[4096], "ZX Evolution TS"],
+    next: [[1024, 2048], "ZX Spectrum Next"],
 }
 const machine = (t, size) => {
     const [sizes, name] = PLATFORMS[t]
@@ -16,7 +17,7 @@ const machine = (t, size) => {
 }
 const ALL = Object.keys(PLATFORMS).flatMap(t => PLATFORMS[t][0].map(size => machine(t, size)))
 const LOADS = ["48", "128"] // what DeZog can load; for others the emulator opens the file
-const OUTPUT = [".asm", ".z80", ".spg", ".tap", ".sna", ".sld", ".dbg", ".map"]
+const OUTPUT = [".asm", ".z80", ".spg", ".nex", ".tap", ".sna", ".sld", ".dbg", ".map"]
 const DEZOG = "maziac.dezog"
 
 const settings = file => vscode.workspace.getConfiguration("bright", file ? vscode.Uri.file(file) : undefined)
@@ -47,8 +48,8 @@ function builds(text) {
 /** Where the output goes, without the extension: the first machine gets the plain name */
 const base = (main, target, all) => main.replace(/\.[^.\\/]*$/, "") + (target === all[0] ? "" : "-" + target)
 
-/** The file for an emulator: what the option --spg asks for comes first */
-const image = b => b.base + (b.target === "tsconf" && b.args.includes("--spg") ? ".spg" : ".z80")
+/** The file for an emulator: what the options --spg and --nex ask for comes first */
+const image = b => b.base + (b.target === "tsconf" && b.args.includes("--spg") ? ".spg" : /^next/.test(b.target) && b.args.includes("--nex") ? ".nex" : ".z80")
 
 /** All files the compiler may have made from this one that are there now */
 function made(main) {

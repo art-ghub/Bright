@@ -3,7 +3,7 @@
     "displayName": "Bright",
     "description": "The Bright language for the ZX Spectrum: compiler, projects, building, navigation, and debugging with DeZog",
     "publisher": "bazarkin",
-    "version": "0.1.2",
+    "version": "0.1.3",
     "license": "MIT",
     "icon": "icon.png",
     "engines": {
@@ -69,7 +69,7 @@
                     },
                     "target": {
                         "type": "string",
-                        "description": "The machine: 48, 128, plus3, pentagon, scorpion, kay, profi, atm2, evo, tsconf or all. With its memory when the source has several sizes: pentagon512"
+                        "description": "The machine: 48, 128, plus3, pentagon, scorpion, kay, profi, atm2, evo, tsconf, next or all. With its memory when the source has several sizes: pentagon512"
                     },
                     "args": {
                         "type": "array",
@@ -127,7 +127,7 @@
                     "type": "string",
                     "default": "",
                     "scope": "machine-overridable",
-                    "description": "The program that Run opens the .z80 or .spg file with. Empty: the one the system opens such files with."
+                    "description": "The program that Run opens the .z80, .spg or .nex file with. Empty: the one the system opens such files with."
                 },
                 "bright.port": {
                     "type": "number",

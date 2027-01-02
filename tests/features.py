@@ -848,6 +848,8 @@ def storm(e, until, rng, limit=400000):
         m.ticks_to_stop = rng.randrange(150, 900)
         while 0 < m.ticks_to_stop <= 1000:
             m.run()
+            while e.next and m.ticks_to_stop and e.z80n():
+                pass
             if m.pc == until:
                 return n
         n += 1
@@ -862,6 +864,8 @@ def high_banks_under_interrupts():
         ("pentagon512", (0, 1, 8, 16, 24, 21, 31)),
         ("pentagon1024", (0, 6, 8, 32, 16, 45, 63)),
         ("tsconf", (0, 6, 32, 64, 128, 173, 223)),
+        ("next1024", (0, 6, 8, 16, 32, 45, 47)),
+        ("next2048", (0, 6, 8, 16, 64, 77, 111)),
         ("evo", (0, 6, 8, 32, 16, 45, 63)),
         ("scorpion1024", (0, 6, 8, 32, 16, 45, 63)),
         ("kay256", (0, 1, 8, 9, 10, 13, 15)),
@@ -981,6 +985,8 @@ def z80_snapshot():
         ("kay4096", 66, 256, 4),
         ("profi", 64, 64, 0),
         ("tsconf", 67, 224, 0),
+        ("next1024", 69, 48, 0),
+        ("next2048", 69, 112, 0),
     ):
         c = compiled(
             f"target {target}\nbank {banks - 1} {{ table t: u8[3] = [$ED, $ED, 9] }}\nvar x: u8[3]\n"
@@ -1061,6 +1067,209 @@ fn main() {
 
 
 @test
+def big_aligned_arrays():
+    for where in ("", "target 128\n"):
+        e = go(where + """table odd: u8[3] = [1, 2, 3]
+table big: u8[1000] aligned = |i| i & 127
+table fast: u8[300] aligned = |i| 255 - (i & 255)
+table words: u16[300] aligned = |i| i
+var r: u8[6]
+fn main() {
+    r[0] = low(big) + low(fast) + low(words)
+    r[1] = odd[2]
+    var i: u16 = 900
+    r[2] = big[i]
+
+    r[3] = fast[i - 602]
+    r[4] = words[290].lo
+}""")
+        assert list(e.peek(e.c.syms["_r"], 5)) == [0, 3, 900 & 127, 255 - 42, 290 & 255]
+
+
+@test
+def a_byte_twice():
+    for where in ("hl", "de", "bc"):
+        e = go("var t: u8[3] = [5, 77, 9]\nvar r: u16 = 0\nfn main() { var p: u8* in %s = &t\n p += 1\n p = word(*p, *p)\n r = p }" % where)
+        assert e.var("r", 2) == 77 * 257
+
+
+@test
+def both_register_sets():
+    """The search finds on its own that two pairs belong together in the shadow set"""
+    c = compiled("""table t: u8[256] aligned = |i| i
+var a: u16 = 1
+var b: u16 = 2
+var c: u16 = 3
+var d: u16 = 4
+fn line(to: u8*) {
+    stack to {
+        var y: u16 = a
+        var y_step: u16 = b
+        var x: u16 = c
+        var x_step: u16 = d
+        repeat 128 {
+            x += x_step
+            y += y_step
+            var dot: u8* = word(high(t) + (y.hi & 0), x.hi)
+            dot = word(*dot, *dot)
+            push dot
+        }
+    }
+}
+fn main() { line($7000) }""")
+    assert c.main.w < 13500, c.main.w  # 19000 with one set
+
+
+@test
+def next_instructions():
+    """What the compiler does with the new instructions of the ZX Spectrum Next, and all of them in asm"""
+    src = """
+var a: u8 = 37
+var b: u8 = 211
+var w: u16 = 0
+var out: u16[24]
+var i: u8 = 0
+var big: u8[300]
+struct Thing { x: u8, y: u16, z: u8[4] }
+var things: Thing[9]
+fn put(v: u16) { out[i] = v
+    i += 1 }
+fn all(x: u8, y: u8) {
+    put(mul(x, y))
+    put(mul(x, 3) + mul(y, x))
+    put(u16(x) * 20)
+    put(x * 13)
+    put(u16(x) * 200)
+    w = mul(x, y)
+    put(w >> 5)
+    put(w << 6)
+    put(w + 1000)
+    put(x << 4)
+    put(y >> 4)
+    put(w - 777)
+    put(w * 10)
+    var p: u8* = scr(x, 7 + x)
+    put(p)
+    repeat 70 { down p }
+    put(p)
+    p = scr(y, x)
+    var q: u8* = p
+    down q
+    put(q - p)
+    things[y & 7].y = 513
+    put(things[y & 7].y)
+    var t: u16 = 5
+    t += mul(i, i)
+    put(t)
+    var s: i16 = i16(w) - 9000
+    put(u16(s >> 3))
+    big[u16(x) + 200] = 9
+    put(big[u16(x) + 200])
+    put(&things[3] - &things)
+    q = &big
+    q += y
+    put(q - &big)
+    put(*(&big + 1 + y - y / 128 + 25))
+}
+fn main() { all(a, b) }
+"""
+    results = []
+    for target in ("48", "128", "next"):
+        c = build("target " + target + src)
+        e = Emu(c)
+        assert e.run(3, c.syms["finished"]) is not None
+        results.append([e.var("out", 48), e.peek(c.syms["_big"], 300)])
+        if target == "next":
+            for w in ("mul d,e", "pixelad", "pixeldn", "swapnib", "bsla de,b", "bsrl de,b", "bsra de,b"):
+                assert w in c.asm(), w
+            assert any(f"add {r},a\n" in c.asm() for r in ("hl", "de", "bc"))
+    assert results[0] == results[1] == results[2]
+    c = build("""target next
+var r: u16[16]
+var data: u8[8] = [1, 2, 3, 2, 5, 6, 7, 8]
+var copy1: u8[8]
+var copy2: u8[8]
+fn main() {
+    asm {
+        ld a,$1E | swapnib | ld h,a
+        ld a,$13 | mirror a | ld l,a | ld ({r}),hl
+        ld de,$8421 | ld b,3 | bsla de,b | ld ({r}+2),de
+        ld de,$8421 | bsra de,b | ld ({r}+4),de
+        ld de,$8421 | bsrl de,b | ld ({r}+6),de
+        ld de,$8421 | bsrf de,b | ld ({r}+8),de
+        ld de,$8421 | brlc de,b | ld ({r}+10),de
+        ld bc,100 | ld a,200 | add bc,a | add bc,$1000 | ld ({r}+12),bc
+        ld de,100 | add de,a | add de,$2000 | ld ({r}+14),de
+        ld hl,100 | add hl,a | add hl,$3000 | ld ({r}+16),hl
+        push $1234 | pop hl | ld ({r}+18),hl
+        ld e,13 | setae | ld h,a | ld l,0 | ld a,$81 | test $7E | jr nz,bad | ld l,1
+    bad: ld ({r}+20),hl
+        ld hl,{data} | ld de,{copy1} | ld bc,8 | ld a,2 | ldirx
+        ld hl,{data}+7 | ld de,{copy2} | ld bc,8 | lddrx
+        ld hl,{data} | ld de,{copy1} | ldws | ld ({r}+22),hl | ld ({r}+24),de
+        nextreg $43,5 | ld a,9 | nextreg $14,a
+    }
+    nextreg $40, 7
+    nextreg $41, r[9].lo
+}""")
+    e = Emu(c)
+    assert e.run(3, c.syms["finished"]) is not None
+    r = [e.peek(c.syms["_r"] + 2 * i) | e.peek(c.syms["_r"] + 2 * i + 1) << 8 for i in range(13)]
+    d = 0x8421
+    assert r[:6] == [0xE1C8, d << 3 & 65535, 0xF084, d >> 3, 0xF084, (d << 3 | d >> 13) & 65535], [hex(x) for x in r]
+    assert r[6:11] == [0x112C, 0x212C, 0x312C, 0x1234, 0x0401], [hex(x) for x in r]
+    assert list(e.peek(c.syms["_copy1"], 8)) == [1, 0, 3, 0, 5, 6, 7, 8] and list(e.peek(c.syms["_copy2"], 8)) == [8, 7, 6, 5, 0, 3, 0, 1]
+    assert r[11] == (c.syms["_data"] + 1) and r[12] == c.syms["_copy1"] + 0x100
+    assert {k: e.regs[k] for k in (7, 0x43, 0x14, 0x40, 0x41)} == {7: 0, 0x43: 5, 0x14: 9, 0x40: 7, 0x41: 0x34}
+    err("target 128\nfn main() { asm { mul d,e } }", "only the ZX Spectrum Next has 'mul d,e'")
+    err("fn main() { nextreg 7, 3 }", "target next")
+    err("target next\nfn main() { nextreg $56, 3 }", "with bank")
+    err("target next\nfn main() { nextreg 300, 3 }", "0 to 255")
+    err("target next\nfn main() { asm { add ix,a } }", "cannot encode")
+
+
+@test
+def nex_files():
+    """The format of the ZX Spectrum Next"""
+    import compiler
+
+    for ram, banks in ((1024, 48), (2048, 112)):
+        c = Compiler(f"""target next
+ram {ram}
+assert BANKS == {banks} && MACHINE == NEXT
+bank 9 {{ table t: u8[3] = [7, 8, 9] }}
+bank {banks - 1} {{ table z: u8[2] = [4, 5] }}
+var x: u8 = 0
+fn main() {{
+    with bank 9 {{ x = t[2] }}
+    with bank {banks - 1} {{ x += z[1] }}
+    with bank 7 {{ flip }}
+}}""")
+        c.compile()
+        assert ".nex" not in c.files
+        c.nex = True
+        c.compile()
+        f = c.files[".nex"]
+        assert f[:8] == b"NextV1.2" and f[8] == (ram == 2048) and f[10] == 0 and not any(f[130:135] + f[138:512]) and f[135:138] == b"\2\0\x1c"
+        listed = [b for b in range(112) if f[18 + b]]
+        assert f[9] == len(listed) and len(f) == 512 + 16384 * len(listed) and listed == [2, 5, 9, banks - 1]
+        assert f[12] | f[13] << 8 == c.stack and f[14] | f[15] << 8 == c.syms["start"]
+        memory = compiler.pages(c.z80())
+        for i, b in enumerate((5, 2, 9, banks - 1)):
+            assert memory[b] == f[512 + 16384 * i :][:16384], b
+        e = Emu(c)
+        assert e.run(3, c.syms["finished"]) is not None and e.var("x") == 14 and e.shown == 7 and e.cur == 0
+    c = compiled("target next\nram 2048\nfn main() { }")
+    e = Emu(c, machine="next1024")
+    assert e.run(3, c.syms["finished"]) is None  # NEEDS A ZX SPECTRUM NEXT 2048K
+    err("target next\nbank 48 { var a: u8 }\nfn main() { }", "no bank 48 to use on the ZX Spectrum Next")
+    c = Compiler("target 128\nfn main() { }")
+    c.nex = True
+    c.compile()
+    assert "only for next" in c.said and ".nex" not in c.files
+
+
+@test
 def spg_files():
     """The format of the ZX Evolution with the TS configuration"""
     import random
@@ -1120,7 +1329,7 @@ def banks_by_number():
     with tempfile.TemporaryDirectory() as d:
         open(d + "/music.bin", "wb").write(data)
         data += bytes(3 * 16384 - len(data))
-        for target, flips in (("pentagon512", 0), ("scorpion1024", 1), ("kay1024", 0), ("evo", 1), ("profi", 0), ("tsconf", 1), ("pentagon1024", 1)):
+        for target, flips in (("pentagon512", 0), ("scorpion1024", 1), ("kay1024", 0), ("evo", 1), ("profi", 0), ("tsconf", 1), ("next1024", 1), ("pentagon1024", 1)):
             src = f"""target {target}
 bank 16..19 {{ table music: u8[_] = incbin "music.bin" }}
 bank 24..30 {{

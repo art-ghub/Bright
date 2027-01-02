@@ -119,7 +119,7 @@ class Function:
 
 class Compiler:
     def __init__(self, src, path="test.bri", target=None, sets=None, ram=None):
-        self.ram, self.spg = ram, False
+        self.ram, self.spg, self.nex = ram, False, False
         self.src, self.path, self.wanted, self.sets, self.small = src, path, target, dict(sets or {}), False
 
     def compile(self):
@@ -135,6 +135,7 @@ class Compiler:
             args += ["--target", self.wanted] if self.wanted else []
             args += ["--ram", str(self.ram)] if self.ram else []
             args += ["--spg"] if self.spg else []
+            args += ["--nex"] if self.nex else []
             args += ["--small"] if self.small else []
             for n, v in self.sets.items():
                 args += ["--set", f"{n}={v}"]

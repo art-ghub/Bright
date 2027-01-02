@@ -4,6 +4,7 @@ Build the compiler first. The tests run `build/bright`, or the program that the 
     python3 tests/features.py               # run from the project folder
     python3 tests/fuzz.py 0 200             # random programs against an interpreter
     python3 tests/fuzz.py 0 200 60 random   # the same with random registers, for 60 seconds
+    TARGET=next python3 tests/fuzz.py 0 200 # for another machine than the 48K, also with locals.py
     python3 tests/locals.py 0 200           # what .dbg says about locals, at every statement; also with random
 
 If `sjasmplus` is on the PATH, output is also compared with it byte for byte.

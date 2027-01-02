@@ -153,7 +153,7 @@
         },
         {
           "name": "keyword.other.statement.bright",
-          "match": "(?<=^|[{}:])\\s*\\b(?:border|out|push|stack|critical|exact|flip|down)\\b|\\bwith\\s+bank\\b|\\bwait\\s+(?:frame|until)\\b|\\bassert\\b"
+          "match": "(?<=^|[{}:])\\s*\\b(?:border|out|nextreg|push|stack|critical|exact|flip|down)\\b|\\bwith\\s+bank\\b|\\bwait\\s+(?:frame|until)\\b|\\bassert\\b"
         },
         {
           "name": "keyword.declaration.bright",
@@ -199,11 +199,11 @@
       "patterns": [
         {
           "name": "constant.language.bright",
-          "match": "\\b(?:true|false|BLACK|BLUE|RED|MAGENTA|GREEN|CYAN|YELLOW|WHITE|BRIGHT|FLASH|MIRROR|UPSIDE|TARGET|BANKS|MACHINE|FRAME_T|LINE_T|SCREEN_T|SPECTRUM48|SPECTRUM128|PLUS3|PENTAGON|SCORPION|KAY|PROFI|ATM2|EVO|TSCONF)\\b"
+          "match": "\\b(?:true|false|BLACK|BLUE|RED|MAGENTA|GREEN|CYAN|YELLOW|WHITE|BRIGHT|FLASH|MIRROR|UPSIDE|TARGET|BANKS|MACHINE|FRAME_T|LINE_T|SCREEN_T|SPECTRUM48|SPECTRUM128|PLUS3|PENTAGON|SCORPION|KAY|PROFI|ATM2|EVO|TSCONF|NEXT)\\b"
         },
         {
           "name": "constant.language.bright",
-          "match": "\\b(?:plus3|pentagon(?:128|512|1024|2048|4096)?|scorpion(?:256|1024|2048)?|kay(?:256|1024|2048|4096)?|profi|atm2|evo|tsconf)\\b"
+          "match": "\\b(?:plus3|pentagon(?:128|512|1024|2048|4096)?|scorpion(?:256|1024|2048)?|kay(?:256|1024|2048|4096)?|profi|atm2|evo|tsconf|next(?:1024|2048)?)\\b"
         },
         {
           "name": "variable.other.constant.bright",
@@ -481,7 +481,7 @@
         },
         {
           "name": "keyword.mnemonic.asm.bright",
-          "match": "(?i)\\b(?:ld|ldi|ldir|ldd|lddr|push|pop|ex|exx|add|adc|sub|sbc|and|or|xor|cp|inc|dec|neg|cpl|ccf|scf|daa|rlca|rrca|rla|rra|rlc|rrc|rl|rr|sla|sra|srl|sll|rld|rrd|bit|set|res|in|ini|inir|ind|indr|out|outi|otir|outd|otdr|cpi|cpir|cpd|cpdr|nop|halt|di|ei|im|db|dw|ds)\\b"
+          "match": "(?i)\\b(?:mul|mirror|swapnib|test|nextreg|pixeldn|pixelad|setae|bsla|bsra|bsrl|bsrf|brlc|outinb|ldix|ldirx|lddx|lddrx|ldws|ldpirx|ld|ldi|ldir|ldd|lddr|push|pop|ex|exx|add|adc|sub|sbc|and|or|xor|cp|inc|dec|neg|cpl|ccf|scf|daa|rlca|rrca|rla|rra|rlc|rrc|rl|rr|sla|sra|srl|sll|rld|rrd|bit|set|res|in|ini|inir|ind|indr|out|outi|otir|outd|otdr|cpi|cpir|cpd|cpdr|nop|halt|di|ei|im|db|dw|ds)\\b"
         },
         {
           "name": "variable.language.register.bright",

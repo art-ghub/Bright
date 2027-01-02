@@ -49,7 +49,7 @@ enum class K : uint8_t {
     Num, Str, Name, Call, Index, Field, Un, Bin, Ref, Deref, List, Sym, Lam, Incbin, Range,
     // statements
     Var, LConst, Assign, Expr, If, Match, While, Repeat, Unroll, For, Each, Break, Continue, Return, Give, Critical, Exact,
-    WithBank, Stack, Push, Wait, Flip, Out, Down, Asm, Draw, Print, Block, Assert, Poison
+    WithBank, Stack, Push, Wait, Flip, Out, NextReg, Down, Asm, Draw, Print, Block, Assert, Poison
 };
 extern const char* const KIND[];
 
@@ -104,7 +104,7 @@ struct Node {
     List args       Lam |n| a     Range a..b   Var n: ty = a     LConst n = a  Assign a = b  Expr a
     If a body other       Match a cases other   While a bound b   Repeat a bound b as n      Unroll a as n
     For n in a..b step c  Each n in a           Return a          Give a       WithBank a    Stack a       Exact a       Wait until a
-    Push a          Out a, b      Down n       Draw n or *a, frame b, at c, d, flip e        Assert a, s
+    Push a          Out or NextReg a, b      Down n       Draw n or *a, frame b, at c, d, flip e        Assert a, s
     Print a at b, c colour d digits e font "to" */
 
 /** Memory for nodes. What an attempt makes is forgotten when it is over. */

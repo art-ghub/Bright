@@ -57,6 +57,15 @@ const Simple SIMPLE[] = {
     {"outd", 0xED, 0xAB, 16}, {"ldir", 0xED, 0xB0, 21}, {"cpir", 0xED, 0xB1, 21}, {"inir", 0xED, 0xB2, 21}, {"otir", 0xED, 0xB3, 21},
     {"lddr", 0xED, 0xB8, 21}, {"cpdr", 0xED, 0xB9, 21}, {"indr", 0xED, 0xBA, 21}, {"otdr", 0xED, 0xBB, 21},
 };
+/** What only the processor of the ZX Spectrum Next has. Those without a name here need a number, see enc(). */
+const Simple NEXT[] = {
+    {"swapnib", 0xED, 0x23, 8}, {"mirror a", 0xED, 0x24, 8}, {"bsla de,b", 0xED, 0x28, 8}, {"bsra de,b", 0xED, 0x29, 8},
+    {"bsrl de,b", 0xED, 0x2A, 8}, {"bsrf de,b", 0xED, 0x2B, 8}, {"brlc de,b", 0xED, 0x2C, 8}, {"mul d,e", 0xED, 0x30, 8},
+    {"add hl,a", 0xED, 0x31, 8}, {"add de,a", 0xED, 0x32, 8}, {"add bc,a", 0xED, 0x33, 8}, {"outinb", 0xED, 0x90, 16},
+    {"pixeldn", 0xED, 0x93, 8}, {"pixelad", 0xED, 0x94, 8}, {"setae", 0xED, 0x95, 8}, {"jp (c)", 0xED, 0x98, 13},
+    {"ldix", 0xED, 0xA4, 16}, {"ldws", 0xED, 0xA5, 14}, {"lddx", 0xED, 0xAC, 16}, {"ldirx", 0xED, 0xB4, 21},
+    {"ldpirx", 0xED, 0xB7, 21}, {"lddrx", 0xED, 0xBC, 21},
+};
 
 /** Is the whole operand one group in brackets? */
 bool is_mem(const string& o) {
@@ -124,6 +133,12 @@ Encoded enc(const string& mn, const vector<string>& ops, const AsmError& bad) {
         if (wa >= 0) return {{byte(1 + 16 * wa), oper('w', b)}, 10};
         throw bad;
     }
+    if (mn == "add" && n == 2 && r16(a) >= 0 && a != "sp" && !is_reg(b) && !is_mem(b)) return {{byte(0xED), byte(0x34 + (a == "hl" ? 0 : a == "de" ? 1 : 2)), oper('w', b)}, 16};
+    if (mn == "test" && n == 1 && !is_reg(a) && !is_mem(a)) return {{byte(0xED), byte(0x27), oper('b', a)}, 11};
+    if (mn == "nextreg" && n == 2 && !is_reg(a) && !is_mem(a)) {
+        if (b == "a") return {{byte(0xED), byte(0x92), oper('b', a)}, 17};
+        if (!is_reg(b) && !is_mem(b)) return {{byte(0xED), byte(0x91), oper('b', a), oper('b', b)}, 20};
+    }
     int op = alu(mn);
     if (op >= 0) {
         if (a == "hl" && (mn == "add" || mn == "adc" || mn == "sbc") && r16(b) >= 0) {
@@ -163,6 +178,7 @@ Encoded enc(const string& mn, const vector<string>& ops, const AsmError& bad) {
     if (mn == "ret") return n == 0 ? one(0xC9, 10) : one(0xC0 + 8 * cc(a), 11);
     if (mn == "rst") return one(0xC7 + number(a), 11);
     if (mn == "push" && r16p(a) >= 0) return one(0xC5 + 16 * r16p(a), 11);
+    if (mn == "push" && n == 1 && !is_reg(a) && !is_mem(a)) return {{byte(0xED), byte(0x8A), oper('W', a)}, 23}; // the high byte first
     if (mn == "pop" && r16p(a) >= 0) return one(0xC1 + 16 * r16p(a), 10);
     if (mn == "ex") {
         if (n == 2 && a == "de" && b == "hl") return one(0xEB, 4);
@@ -205,6 +221,10 @@ Encoded encode(const string& text) {
     if (ops.empty())
         for (auto& s : SIMPLE)
             if (mn == s.name) return s.b ? Encoded{{byte(s.a), byte(s.b)}, s.t} : Encoded{{byte(s.a)}, s.t};
+    string whole = mn;
+    for (size_t i = 0; i < ops.size(); i++) whole += (i ? "," : " ") + lower(ops[i]);
+    for (auto& s : NEXT)
+        if (whole == s.name) return {{byte(s.a), byte(s.b)}, s.t};
     string off;
     bool halves = false, clash = false;
     char which = 0;
@@ -238,6 +258,7 @@ Encoded encode(const string& text) {
     }
     Encoded e = enc(mn, ops, bad);
     if (!pre) return e;
+    if (e.b[0].k == 0 && e.b[0].v == 0xED) throw bad; // those have no form for ix and iy
     if (disp) {
         if (e.b[0].k == 0 && e.b[0].v == 0xCB) return {{byte(pre), byte(0xCB), oper('d', offset), e.b[1]}, mn == "bit" ? 20 : 23};
         Bytes b = {byte(pre), e.b[0], oper('d', offset)};
@@ -262,7 +283,11 @@ Regs writes(const string& text) {
         return l == NOLOC || l == MEM || is_shadow(l) ? 0 : mask_of(l);
     };
     if (index_of({"ld", "inc", "dec", "pop", "in"}, mn) >= 0) return reg(a);
-    if (index_of({"add", "adc", "sbc"}, mn) >= 0 && (a == "hl" || a == "ix" || a == "iy")) return reg(a);
+    if (index_of({"add", "adc", "sbc"}, mn) >= 0 && (a == "hl" || a == "de" || a == "bc" || a == "ix" || a == "iy")) return reg(a);
+    if (index_of({"mul", "bsla", "bsra", "bsrl", "bsrf", "brlc"}, mn) >= 0) return mask_of(DE);
+    if (mn == "pixeldn" || mn == "pixelad" || mn == "outinb") return mask_of(HL);
+    if (mn == "ldws" || mn == "ldpirx") return ALL_MAIN;
+    if (index_of({"swapnib", "mirror", "setae"}, mn) >= 0) return bit(A);
     if (alu(mn) >= 0 && mn != "cp") return bit(A);
     if (rot(mn) >= 0) return reg(a);
     if (mn == "res" || mn == "set") return reg(b);
@@ -349,7 +374,9 @@ const Ins* ins(const string& text) {
         Encoded e = encode(text);
         x->code = std::move(e.b);
         x->t = e.t;
-        for (auto& c : x->code) x->size += c.k == 'w' ? 2 : 1;
+        for (auto& c : x->code) x->size += c.k == 'w' || c.k == 'W' ? 2 : 1;
+        static const string_view EXTRA = "\x23\x24\x27\x28\x29\x2A\x2B\x2C\x30\x31\x32\x33\x34\x35\x36\x8A\x90\x91\x92\x93\x94\x95\x98\xA4\xA5\xAC\xB4\xB7\xBC";
+        x->next = x->code.size() > 1 && !x->code[0].k && x->code[0].v == 0xED && EXTRA.find(char(x->code[1].v)) != EXTRA.npos;
     } catch (AsmError& e) {
         x->state = Ins::BAD;
         x->error = e.msg;
@@ -575,6 +602,7 @@ Assembled assemble(const vector<Section>& sections) {
                     }
                     int64_t v = evaluate(c.expr, r.syms);
                     if (c.k == 'w') word(v);
+                    else if (c.k == 'W') word((v & 255) << 8 | (v >> 8 & 255));
                     else if (c.k == 'r') buf.push_back((v - pc - 2) & 255);
                     else if (c.k == 'd') {
                         if (v < -128 || v > 127) throw AsmError{"index offset out of range: " + l.in->text};

@@ -1,0 +1,102 @@
+// A picture that turns and zooms in 256 colours, for the ZX Spectrum Next.
+//
+//   bright examples/rotozoom.bri --nex      rotozoom.nex
+//
+// It fills the whole screen and draws about 12 pictures a second at 28 MHz. Two things of this machine make it possible:
+//   - Layer 2, a screen of 256 by 192 pixels with a byte for each. It is in three banks, and any
+//     three banks in a row can be shown, so the next picture is drawn where nobody sees it.
+//   - The multiplication of its processor: mul() is one instruction here. It works out how far
+//     the pattern moves from one pixel to the next, for every angle and size.
+//
+// SPACE stops it.
+
+target next
+
+const PI = 3.14159265
+
+// Two screens, in banks 9 to 11 and 12 to 14. Each bank has 64 lines of 256 pixels.
+bank 9..15 { var lines: u8[16384] }
+
+// The pattern, 32 lines with 256 colours in each. It repeats in both directions.
+// A colour is RRRGGGBB. $E3 would be transparent, but red is never full here.
+const ROWS = 32
+table pattern: u8[ROWS * 256] aligned = |i|
+    (pow((i & 31) - 15.5, 2) + pow(int(i / 256) - 15.5, 2) < 190) *
+        (int((i & 31) / 4.7) << 5 | int(int(i / 256) / 4.7) << 2 | 1) +
+    (pow((i & 31) - 15.5, 2) + pow(int(i / 256) - 15.5, 2) >= 190) * (((i >> 2) + int(i / 1024) & 1) + 1)
+
+table sines: i8[256] aligned = |i| round(127 * sin(i * PI / 128))
+
+// Registers of this machine
+const SPEED = $07           // 0 to 3: 3.5, 7, 14 and 28 MHz
+const SHOWN = $12           // the first bank of Layer 2
+const DISPLAY = $69         // bit 7: Layer 2 is on
+
+interrupt fn frame() { }
+
+// A sine from the table with a size: how far to go in the pattern, in 1/256 of a dot
+fn scaled(s: i8, size: u8) -> u16 {
+    if s < 0 { return 0 - (mul(u8(0 - s), size) >> 5) }
+    return mul(u8(s), size) >> 5
+}
+
+var across: u16     // what one dot to the left adds to the column of the pattern
+var along: u16      // and to its line. One dot down adds the same, turned by 90 degrees
+var column: u16     // where the next line begins in the pattern
+var row: u16
+
+// 128 dots of 2 by 2 pixels, from the right to the left. The second line of them is a copy.
+// The compiler keeps one place in the pattern in each of the two sets of registers.
+fn line(to: u8*) {
+    stack to + 256 {
+        var y: u16 = row
+        var y_step: u16 = along
+        var x: u16 = column
+        var x_step: u16 = across
+        repeat 128 {
+            x += x_step
+            y += y_step
+            var dot: u8* = word(high(pattern) + (y.hi & 31), x.hi)
+            dot = word(*dot, *dot)      // its colour, twice: one push makes two pixels
+            push dot
+        }
+    }
+    copy(to + 256, to, 256)
+}
+
+fn draw(first: u8, angle: u8, size: u8) {
+    across = scaled(sines[u8(angle + 64)], size)
+    along = scaled(sines[angle], size)
+    column = 0 - across * 64 + along * 48       // the middle of the screen stays where it is
+    row = 0 - along * 64 - across * 48
+    for third in 0..3 {
+        with bank first + third {
+            var to: u8* = &lines
+            repeat 32 {
+                line(to)
+                to += 512
+                column -= along
+                row += across
+            }
+        }
+    }
+}
+
+fn main() {
+    cls(0)
+    border BLACK
+    nextreg SPEED, 3
+    var hidden: u8 = lines.bank
+    var angle: u8 = 0
+    var step: u8 = 0
+    loop {
+        draw(hidden, angle, 90 + u8(sines[step] >> 1))
+        wait frame
+        nextreg SHOWN, hidden
+        nextreg DISPLAY, $80
+        hidden ^= 9 ^ 12
+        angle += 2
+        step += 3
+        while key(SPACE) { }
+    }
+}

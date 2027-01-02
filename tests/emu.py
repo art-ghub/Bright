@@ -1,11 +1,15 @@
 """Test helpers: compile source, run it in the kosarev/z80 emulator, compare the image with sjasmplus."""
 
-import sys, os, shutil, subprocess, tempfile
+import sys, os, re, shutil, subprocess, tempfile
 
 import z80
 from compiler import Compiler, CompileError, unpack, pages
 
 SJ = os.environ.get("SJASMPLUS") or shutil.which("sjasmplus") or ""  # optional cross-check
+
+
+# What the processor of the ZX Spectrum Next has in addition; a breakpoint stops at each
+Z80N = re.compile(rb"\xed[\x23\x24\x27-\x2c\x30-\x36\x8a\x91-\x95\xa4\xa5\xac\xb4\xb7\xbc]")
 
 
 class Emu:
@@ -36,6 +40,10 @@ class Emu:
             s.banks[0][:] = img[0xC000:]
         img[0xC000:] = s.banks[0]
         m.set_memory_block(0, bytes(img))
+        s.next = s.machine.startswith("next")
+        s.regs, s.pages, s.marks = {}, [0, 1], {0: [], 1: []}
+        if s.next:
+            s.find_next(0x4000, 0xC000)
         s.keys = {}
         s.ports = []
         s.cur = 0
@@ -56,6 +64,11 @@ class Emu:
         s.ports.append((port, v))
         m, high = s.machine, None
         if m == "48":
+            return
+        if s.next:
+            if port == 0x7FFD and not s.port7 & 0x20:
+                s.port7 = v
+                s.map_bank(v & 7)
             return
         if m == "tsconf" and port & 0xFF == 0xAF:  # registers
             if port == 0x13AF:
@@ -126,7 +139,111 @@ class Emu:
                 high = (v & 0xC0) >> 3 | (v & 0x20 if big else 0) | (s.port2 & more) << 6
         s.map_bank(s.port7 & 7 | high)
 
+    def find_next(s, a, b):
+        found = [a + x.start() for x in Z80N.finditer(bytes(s.m.memory[a:b]))]
+        for x in found:
+            s.m.set_breakpoint(x)
+        return found
+
+    def map_page(s, slot, page):
+        """8K at $C000 (slot 0) or $E000"""
+        old, at = s.pages[slot], 0xC000 + 0x2000 * slot
+        there = lambda p: p < (96 if s.machine == "next1024" else 224)
+        half = lambda p: slice(0x2000 * (p & 1), 0x2000 * (p & 1) + 0x2000)
+        if there(old):
+            s.banks[old >> 1][half(old)] = bytes(s.m.memory[at : at + 0x2000])
+        for x in s.marks[slot]:
+            s.m.clear_breakpoint(x)
+        s.m.set_memory_block(at, bytes(s.banks[page >> 1][half(page)]) if there(page) else b"\xff" * 0x2000)
+        s.pages[slot] = page
+        s.marks[slot] = s.find_next(at, at + 0x2000)
+        s.cur = s.pages[1] >> 1
+
+    def nextreg(s, r, v):
+        s.regs[r] = v
+        if r in (0x56, 0x57):
+            s.map_page(r - 0x56, v)
+        elif r == 0x69:
+            s.shown = 7 if v & 0x40 else 5
+        else:
+            assert r not in range(0x50, 0x56)
+
+    def z80n(s):
+        """One instruction that only the Next has, at pc. Returns False if it is another one."""
+        m = s.m
+        rd = lambda a: m.memory[a & 0xFFFF]
+
+        def wr(a, v):
+            m.memory[a & 0xFFFF] = v & 255
+
+        if rd(m.pc) != 0xED or not Z80N.match(bytes([0xED, rd(m.pc + 1)])):
+            return False
+        op, n, t = rd(m.pc + 1), rd(m.pc + 2), 8
+        nn, size, b = n | rd(m.pc + 3) << 8, 2, m.b & 31
+        if op == 0x23:
+            m.a = (m.a << 4 | m.a >> 4) & 255
+        elif op == 0x24:
+            m.a = int(f"{m.a:08b}"[::-1], 2)
+        elif op == 0x27:
+            v, size, t = m.a & n, 3, 11
+            m.f = v & 0xA8 | (v == 0) << 6 | 0x10 | (bin(v).count("1") % 2 == 0) << 2
+        elif op == 0x28:
+            m.de = m.de << b & 0xFFFF
+        elif op == 0x29:
+            m.de = ((m.de ^ 0x8000) - 0x8000 >> b) & 0xFFFF
+        elif op == 0x2A:
+            m.de = m.de >> b
+        elif op == 0x2B:
+            m.de = ~((~m.de & 0xFFFF) >> b) & 0xFFFF
+        elif op == 0x2C:
+            m.de = (m.de << (b & 15) | m.de >> (16 - (b & 15))) & 0xFFFF
+        elif op == 0x30:
+            m.de = m.d * m.e
+        elif op in (0x31, 0x32, 0x33):
+            r = ("hl", "de", "bc")[op - 0x31]
+            setattr(m, r, getattr(m, r) + m.a & 0xFFFF)
+            m.f ^= 1  # nobody may rely on it
+        elif op in (0x34, 0x35, 0x36):
+            r, size, t = ("hl", "de", "bc")[op - 0x34], 4, 16
+            setattr(m, r, getattr(m, r) + nn & 0xFFFF)
+        elif op == 0x8A:
+            size, t = 4, 23
+            m.sp = m.sp - 2 & 0xFFFF
+            wr(m.sp, nn >> 8), wr(m.sp + 1, nn)
+        elif op in (0x91, 0x92):
+            size, t = (4, 20) if op == 0x91 else (3, 17)
+            s.nextreg(n, nn >> 8 if op == 0x91 else m.a)
+        elif op == 0x93:
+            if m.h & 7 != 7:
+                m.h += 1
+            elif m.l < 0xE0:
+                m.hl += 0x20 - 0x700
+            else:
+                m.hl = (m.h & 0xE0 | m.h + 1 & 0x18) << 8 | m.l & 0x1F
+        elif op == 0x94:
+            m.hl = 0x4000 | (m.d & 0xC0) << 5 | (m.d & 7) << 8 | (m.d & 0x38) << 2 | m.e >> 3
+        elif op == 0x95:
+            m.a = 0x80 >> (m.e & 7)
+        elif op == 0xA5:
+            wr(m.de, rd(m.hl))
+            m.l, m.d, t = m.l + 1 & 255, m.d + 1 & 255, 14
+        else:  # copies without the bytes that are equal to A
+            v, t = rd(m.hl & 0xFFF8 | m.e & 7 if op == 0xB7 else m.hl), 16
+            if v != m.a:
+                wr(m.de, v)
+            if op != 0xB7:
+                m.hl = m.hl + (-1 if op & 8 else 1) & 0xFFFF
+            m.de, m.bc = m.de + 1 & 0xFFFF, m.bc - 1 & 0xFFFF
+            if op & 0x10 and m.bc:
+                size, t = 0, 21
+        m.pc = m.pc + size & 0xFFFF
+        m.ticks_to_stop = max(0, m.ticks_to_stop - t)
+        return True
+
     def map_bank(s, n):
+        if s.next:
+            s.map_page(0, 2 * n), s.map_page(1, 2 * n + 1)
+            return
         if n != s.cur:
             s.banks[s.cur][:] = bytes(s.m.memory[0xC000:])
             s.cur = n
@@ -153,6 +270,8 @@ class Emu:
             m.ticks_to_stop = 69888
             while m.ticks_to_stop > 0 and m.ticks_to_stop <= 69888:
                 m.run()
+                while s.next and m.ticks_to_stop and s.z80n():
+                    pass
                 if until is not None and m.pc == until:
                     tot += 69888 - m.ticks_to_stop
                     return tot

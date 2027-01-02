@@ -496,7 +496,7 @@ void FnGen::addk(Loc dst, int64_t k) {
     if (!k) return;
     if (std::abs(k) <= (is_idx(dst) ? 2 : 4)) return times(int(std::abs(k)), (k > 0 ? "inc " : "dec ") + nm(dst));
     if (!is_idx(dst) && !(k & 255)) return em(cat("ld a,", hi_of(dst)), "add a," + fmt(k >> 8 & 255), cat("ld ", hi_of(dst), ",a"));
-    if (!is_idx(dst) && k > 0 && k < 256 && (dst != HL || !(free(DE) || free(BC)))) {
+    if (!is_idx(dst) && k > 0 && k < 256 && !(C.machine->z80n && is_main16(dst)) && (dst != HL || !(free(DE) || free(BC)))) {
         string l = lab();
         em(cat("ld a,", lo_of(dst)), "add a," + fmt(k), cat("ld ", lo_of(dst), ",a"), "jr nc," + l);
         emit("inc " + nm(hi_of(dst)));
@@ -507,6 +507,7 @@ void FnGen::addk(Loc dst, int64_t k) {
 
 /** dst += constant, given as text */
 void FnGen::addk(Loc dst, const string& k) {
+    if (C.machine->z80n && is_main16(dst)) return emit(cat("add ", dst, ",", k));
     if (dst == HL || is_idx(dst)) {
         for (Loc t : {DE, BC})
             if (free(t)) {
@@ -569,6 +570,7 @@ void FnGen::addr(Node* e, Loc dst) {
                     Entity g;
                     if (e->a->k == K::Name) g = lookup(e->a->n);
                     if (C.in_one_page(g.d, t->n * s)) return em("add a,low(" + *b + ")", cat("ld ", lo, ",a"), cat("ld ", hi, ",high(", *b, ")"));
+                    if (C.machine->z80n && is_main16(dst)) return em(cat("ld ", dst, ",", *b), cat("add ", dst, ",a"));
                     return em("add a,low(" + *b + ")", cat("ld ", lo, ",a"), "adc a,high(" + *b + ")", cat("sub ", lo), cat("ld ", hi, ",a"));
                 }
                 gen16s(scaled(wide, s, ln), dst);
@@ -783,6 +785,7 @@ void FnGen::bin8(Node* e) {
 void FnGen::shift8(Op op, int n, bool is_signed) {
     if (n < 0) err("negative shift");
     if (n == 0) return;
+    if (n == 4 && !is_signed && C.machine->z80n) return em("swapnib", op == Op::SHL ? "and $F0" : "and $0F");
     if (op == Op::SHL) {
         if (n > 7) emit("xor a");
         else if (n <= 5) times(n, "add a,a");
@@ -804,6 +807,9 @@ void FnGen::shift8(Op op, int n, bool is_signed) {
 void FnGen::mul8(int k) {
     if (!k) return emit("xor a");
     if (power(k)) return shift8(Op::SHL, log2_(k), false);
+    int steps = 1 + log2_(k); // of 4T
+    for (int b = log2_(k); b--;) steps += k >> b & 1;
+    if (C.machine->z80n && steps > 5 && free(DE)) return em("ld e,a", "ld d," + fmt(k), "mul d,e", "ld a,e");
     Hold t = tmp8();
     emit(cat("ld ", t.l, ",a"));
     for (int b = log2_(k); b--;) {
@@ -900,11 +906,19 @@ bool FnGen::leftmost_only(const Node* e, Regs regs) const {
     }
 }
 
+/** word(*p, *p): the byte is read only once, so this can go where p is */
+static bool twice(const Node* e) {
+    if (e->k != K::Call || e->a || e->n != S_word || e->args->n != 2) return false;
+    const Node *a = (*e->args)[0], *b = (*e->args)[1];
+    auto plain = [](const Node* x) { return x->k == K::Deref && !x->post && x->a->k == K::Name; };
+    return plain(a) && plain(b) && a->a->n == b->a->n;
+}
+
 /** gen16, but safe when e reads a variable living in dst */
 void FnGen::gen16s(Node* e, Loc dst) {
     Regs r = mask_of(dst);
     if (e->k == K::Bin && is_comm(e->op) && refs(e->b, r) && !refs(e->a, r)) e = bin(e->line, e->op, e->b, e->a);
-    if (leftmost_only(e, r)) return gen16(e, dst);
+    if (twice(e) || leftmost_only(e, r)) return gen16(e, dst);
     Hold t = tmp16();
     gen16(e, t);
     move16(dst, t);
@@ -1024,6 +1038,7 @@ void FnGen::add16(Loc dst, Node* b) {
     if (is_u8(t) && !is_idx(dst)) {
         Loc lo = lo_of(dst), hi = hi_of(dst);
         gen8(b);
+        if (C.machine->z80n && is_main16(dst)) return emit(cat("add ", dst, ",a"));
         return em(cat("add a,", lo), cat("ld ", lo, ",a"), cat("adc a,", hi), cat("sub ", lo), cat("ld ", hi, ",a"));
     }
     if (dst == HL || is_idx(dst)) {
@@ -1068,6 +1083,14 @@ void FnGen::bin16(Node* e, Loc dst) {
         if (!kb) err(by_variable(op));
         int64_t k = kb.trunc();
         if (op == Op::MUL) {
+            Node* byte = a->k == K::Call && !a->a && a->n == S_u16 && a->args->n == 1 && is_u8(typeof_((*a->args)[0])) ? (*a->args)[0] : is_u8(typeof_(a)) ? a : nullptr;
+            if (C.machine->z80n && byte && k > 2 && k < 256 && k != 4 && (dst == DE || free(DE))) {
+                gen8_to(byte, E);
+                em("ld d," + fmt(k), "mul d,e");
+                if (dst == HL) emit("ex de,hl");
+                else if (dst != DE) move16(dst, DE);
+                return;
+            }
             gen16_(a, dst);
             return mul16(dst, int(k & 0xFFFF));
         }
@@ -1139,6 +1162,12 @@ void FnGen::logic16(Op op, Loc dst, int k) {
 void FnGen::shift16(Loc dst, Op op, int n, bool is_signed) {
     Loc lo = lo_of(dst), hi = hi_of(dst);
     if (n >= 16 && !is_signed) return emit(cat("ld ", dst, ",0"));
+    if (C.machine->z80n && free(B) && (n < 8 || is_signed) && (dst == DE || (dst == HL && n > (op == Op::SHL ? 2 : 1)))) { // B places at once
+        if (dst == HL) emit("ex de,hl");
+        em("ld b," + fmt(std::min(n, 15)), op == Op::SHL ? "bsla de,b" : is_signed ? "bsra de,b" : "bsrl de,b");
+        if (dst == HL) emit("ex de,hl");
+        return;
+    }
     if (op == Op::SHR && is_signed) {
         for (int i = std::min(n, 15); i-- > 0;) em(cat("sra ", hi), cat("rr ", lo));
         return;
@@ -1187,11 +1216,40 @@ void FnGen::call16(Node* e, Loc dst) {
         return emit(cat("pop ", dst));
     }
     if (f == S_word) {
+        if (twice(e)) {
+            gen8_to(args[0], hi);
+            return emit(cat("ld ", lo, ",", hi));
+        }
         if (refs(args[1], bit(hi))) no("operand lives in the destination");
         gen8_to(args[0], hi);
         auto o = operand8(args[1]);
         if ((o && o->op == nm(hi)) || (args[0]->k == K::Name && args[1]->k == K::Name && args[0]->n == args[1]->n)) return emit(cat("ld ", lo, ",", hi));
         return gen8_to(args[1], lo);
+    }
+    static const Sym S_mul = sym("mul");
+    if (f == S_mul && C.machine->z80n && args.n == 2) {
+        const Decl* d = C.globals.get(f);
+        bool away = dst != DE && !free(DE);
+        if (d && d->file->path == "prelude.bri" && !(away && (instack || refs(e, mask_of(DE)))) && !(dst == DE && refs(args[1], mask_of(DE)))) {
+            for (Node* a : args) fits(a, T_u8, "mul()");
+            if (away) emit("push de");
+            if (effects(args[1])) {
+                gen8(args[0]);
+                if (instack) no("the stack is in use");
+                emit("push af");
+                gen8(args[1]);
+                em("ld e,a", "pop af", "ld d,a");
+            } else {
+                gen8_to(args[0], D);
+                Hold h = holding(D);
+                gen8_to(args[1], E);
+            }
+            emit("mul d,e");
+            if (dst == HL && !away) emit("ex de,hl");
+            else if (dst != DE) move16(dst, DE);
+            if (away) emit("pop de");
+            return;
+        }
     }
     bool back = f == S_back_scr || f == S_back_cell || f == S_back_attr;
     if (back || f == S_scr || f == S_cell || f == S_attr) {
@@ -1231,6 +1289,13 @@ void FnGen::scraddr(Sym g, Node* x, Node* y, Loc lo, Loc hi) {
         r = lo;
     }
     string get = cat("ld a,", r), high = cat("ld ", hi, ",a");
+    if (g == S_scr && !kx && C.machine->z80n && ((lo == L && free(DE)) || (lo == E && free(HL) && r != D && !refs(x, mask_of(DE))))) {
+        emit(cat("ld d,", r)); // the processor knows how the screen is made
+        gen8_to(x, E);
+        emit("pixelad");
+        if (lo == E) emit("ex de,hl");
+        return;
+    }
     if (g == S_scr) {
         em(get, "rrca", "rrca", "rrca", "and $18", "or $40", high, get, "and 7", cat("or ", hi), high, get, "and $38", "add a,a", "add a,a");
         if (kx) kx = Val::of(kx.trunc() >> 3);

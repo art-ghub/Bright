@@ -441,6 +441,7 @@ ram 512                          // it needs at least 512K
 | `atm2` | ATM Turbo 2, 2+ | 128 | 69888 | 224 | 14395 |
 | `evo` | ZX Evolution, base configuration | 1024 | 71680 | 224 | 17990 |
 | `tsconf` | ZX Evolution, TS configuration | 4096 | 71680 | 224 | 17990 |
+| `next` | ZX Spectrum Next | 1024, 2048 | 70908 | 228 | 14426 |
 
 **`ram`** says how much memory the program needs. Each machine is built with its smallest size that is big enough: `ram 512` is a Pentagon 512K, but a Scorpion 1024K, because there is none with 512K. A program without the line gets the smallest size of each machine. It is an error if a machine has no size that is big enough.
 
@@ -462,9 +463,10 @@ All get a `.z80` file, the 48K also a `.tap`.
     bright game.bri --small                 # functions share equal endings: smaller, 12T for each jump
     bright game.bri --sna                   # game.sna too, for tools that want the memory without packing
     bright game.bri --spg                   # game.spg too, for a ZX Evolution with the TS configuration
+    bright game.bri --nex                   # game.nex too, for a ZX Spectrum Next
     bright game.bri --sld                   # game.sld and game.dbg too, for a debugger: see "Debugging in VS Code"
 
-`BANKS` (the memory divided by 16K, 0 on the 48K, 224 on the `tsconf`) and `MACHINE` (`SPECTRUM48`, `SPECTRUM128`, `PENTAGON`, `SCORPION` and so on, the targets in capitals) are constants. An `if` on them inside a function costs nothing: only the branch that applies is compiled. For declarations there is `when`:
+`BANKS` (the memory divided by 16K, 0 on the 48K, 224 on the `tsconf`, 48 or 112 on the `next`) and `MACHINE` (`SPECTRUM48`, `SPECTRUM128`, `PENTAGON`, `SCORPION` and so on, the targets in capitals) are constants. An `if` on them inside a function costs nothing: only the branch that applies is compiled. For declarations there is `when`:
 
 ```
 when BANKS > 8 {
@@ -495,9 +497,10 @@ when BANKS > 8 {
   | `evo` | `$7FFD` bit 5 | `$7FFD` bit 6 | `$7FFD` bit 7 | | |
   | `profi` | `$DFFD` bit 0 | `$DFFD` bit 1 | `$DFFD` bit 2 | | |
   | `tsconf` | port `$13AF` has the whole number, `$7FFD` is not used | | | | |
+  | `next` | registers `$56` and `$57` have the whole number, `$7FFD` is not used | | | | |
 
   On a Pentagon with 1024K or more and on the `evo`, the program writes `$10` to port `$EFF7` first to allow more than 512K. The pages of the `.z80` file have the same numbers as the banks.
-- The `.z80` format has no numbers for the KAY, the Profi, the ATM and the ZX Evolution. The files use 64 to 68, which not every emulator knows. If yours does not, choose the machine there yourself.
+- The `.z80` format has no numbers for the KAY, the Profi, the ATM and the ZX Evolution. The files use 64 to 68, and 69 for the Next, which not every emulator knows. If yours does not, choose the machine there yourself.
 
 ## Paging
 
@@ -557,6 +560,26 @@ again: djnz again
 `refresh()` reads the `r` register, which nobody can predict once a player is involved: good for starting a random generator. `rnd()` gives a random byte.
 
 The compiler works out which registers an `asm` block changes and keeps live values away from them.
+
+## ZX Spectrum Next
+
+`target next` is for its own processor and memory. The same source works there as on other machines, and some of it gets faster because the compiler uses the new instructions:
+
+| In Bright | Z80 | Next |
+|---|---|---|
+| `mul(a, b)` | about 500T | 8T, and loading the two registers |
+| `scr(x, y)` | about 110T | 16T |
+| `down p` | 27T to 59T | 8T |
+| a `u16` shifted by 5 | 80T | 23T |
+| `u16(x) * 20` | 74T | 23T |
+| a `u8` added to a pointer | 20T | 8T |
+
+- `nextreg $07, 3` writes a register of the machine. The first number is a constant. To read one: `out $243B, number`, then `in($253B)`.
+- All the other new instructions can be used in `asm`, written as in sjasmplus: `mirror a`, `ldirx`, `test 7`, `push 1000`. On other machines they are an error, so put them inside `when MACHINE == NEXT { }`.
+- A program starts at 3.5 MHz, so all the times that the compiler tells are right. `nextreg $07, 3` is 28 MHz: everything takes an eighth of the time then, a frame is eight times as long in T-states, and some reads wait a little. Do not use `exact` there.
+- The machine keeps 256K for itself. That leaves banks 0 to 47 with 1024K, and 0 to 111 with `ram 2048`.
+- The program in a `.nex` begins with the registers as NextZXOS leaves them: no Layer 2, no sprites. Layer 2 shows three banks in a row. `bank 9..12 { var lines: u8[16384] }` is the usual place, and `examples/rotozoom.bri` shows how to draw there.
+- `flip` uses register `$69`, which also turns Layer 2 on and off. Do not use both in one program.
 
 ## Memory map
 

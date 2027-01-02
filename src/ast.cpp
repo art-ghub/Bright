@@ -93,7 +93,7 @@ const char* const OP_TEXT[] = {"", "+", "-", "*", "/", "%", "&", "|", "^", "<<",
 const char* const KIND[] = {"Num",   "Str",    "Name",   "Call",   "Index", "Field",  "Un",     "Bin",      "Ref",    "Deref", "List",
                             "Sym",   "Lam",    "Incbin", "Range",  "Var",   "LConst", "Assign", "Expr",     "If",     "Match", "While",
                             "Repeat", "Unroll", "For",    "Each",   "Break", "Continue", "Return", "Give",   "Critical", "Exact", "WithBank", "Stack",
-                            "Push",  "Wait",   "Flip",   "Out",    "Down",  "Asm",    "Draw",   "Print",    "Block",  "Assert", "Poison"};
+                            "Push",  "Wait",   "Flip",   "Out",    "NextReg", "Down",  "Asm",    "Draw",   "Print",    "Block",  "Assert", "Poison"};
 
 Arena forever, scratch;
 Arena* arena = &forever;

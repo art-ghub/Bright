@@ -9,7 +9,7 @@ static string absolute(const string& path) { return std::filesystem::absolute(pa
 
 /** The listing */
 string Compiler::asm_text() const {
-    string o = cat("; Bright output for ", file_name(path), ", sjasmplus syntax\n    DEVICE ZXSPECTRUM", machine->ram, " ; ", machine->key(), "\n\n");
+    string o = cat("; Bright output for ", file_name(path), ", sjasmplus syntax\n", machine->z80n ? "    OPT --zxnext\n" : "", "    DEVICE ZXSPECTRUM", machine->ram, " ; ", machine->key(), "\n\n");
     for (auto& s : result.final) {
         o += "    ORG $" + hex(s.org) + (s.bank != FIXED ? cat(",", s.bank) : "") + "\n";
         for (auto& l : s.lines) {
@@ -470,6 +470,29 @@ Bytes Compiler::spg() const {
     h[0x100 + 3 * (blocks - 1)] |= 0x80; // the last
     word(h, 0x3A, blocks);
     h.insert(h.end(), data.begin(), data.end());
+    return h;
+}
+
+/** A .nex: a program for the ZX Spectrum Next */
+Bytes Compiler::nex() const {
+    Bytes h(512);
+    std::copy_n("NextV1.2", 8, h.begin());
+    h[8] = machine->ram > 1024;
+    h[11] = 7; // the border
+    word(h, 12, stack);
+    word(h, 14, result.syms.at("start"));
+    h[135] = 2, h[137] = 28; // needs version 2.0.28 of the hardware: older ones do not have all instructions
+    Bytes ram = memory_of(*bytes_of(FIXED), org);
+    auto add = [&](int bank, Bytes d) {
+        h[9]++;
+        h[18 + bank] = 1;
+        d.resize(0x4000);
+        h.insert(h.end(), d.begin(), d.end());
+    };
+    add(5, Bytes(ram.begin(), ram.begin() + 0x4000)); // the format wants these two first
+    add(2, Bytes(ram.begin() + 0x4000, ram.begin() + 0x8000));
+    for (int b = 0; b < machine->banks(); b++)
+        if (b != 2 && b != 5 && bytes_of(b)) add(b, *bytes_of(b));
     return h;
 }
 

@@ -8,7 +8,7 @@ struct AsmError {
 /** An operand that cannot be: not a condition, not a register */
 struct OperandError {};
 
-/** A byte, or an operand to be worked out: b(yte) w(ord) r(elative) d(isplacement) */
+/** A byte, or an operand to be worked out: b(yte) w(ord) r(elative) d(isplacement), W: a word with its high byte first */
 struct Code {
     char k = 0;
     uint8_t v = 0;
@@ -28,6 +28,7 @@ struct Ins {
     bool mixed = false;       // and on main ones too, which is impossible
     bool neutral = false;     // works the same whichever register set is active; jumps are excluded
     bool call = false;
+    bool next = false;        // only the ZX Spectrum Next has it
 };
 const Ins* ins(const string& text);
 Regs writes(const string& text); // the main registers that an instruction changes, from its text

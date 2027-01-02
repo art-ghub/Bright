@@ -29,9 +29,11 @@ const vector<Machine> MACHINES = {
     {"atm2", "ATM Turbo 2", 2, 128, 69888, 224, 14395, 65}, // other banks can be reached only from TR-DOS
     {"evo", "ZX Evolution", 7, 1024, 71680, 224, 17990, 68, {5, 6, 7}, {}, false, true},
     {"tsconf", "ZX Evolution TS", 8, 4096, 71680, 224, 17990, 67, {8 + 3, 8 + 4, 8 + 5, 8 + 6, 8 + 7}, {{0x13AF, 0}}, false, false, true},
+    {"next", "ZX Spectrum Next", 9, 1024, 70908, 228, 14426, 69, {8 + 3, 8 + 4, 8 + 5}, {{-1, 0}}, false, false, true, true},
+    {"next", "ZX Spectrum Next 2048K", 9, 2048, 70908, 228, 14426, 69, {8 + 3, 8 + 4, 8 + 5, 8 + 6}, {{-1, 0}}, false, false, true, true},
 };
 
-string Machine::port_copy(size_t port) const { return "port_" + lower(hex(ports[port].address)); }
+string Machine::port_copy(size_t port) const { return z80n ? "bank_mapped" : "port_" + lower(hex(ports[port].address)); }
 
 string Machine::key() const {
     int n = 0;
@@ -41,7 +43,7 @@ string Machine::key() const {
 const vector<std::pair<string, int>> CONSTS = {
     {"BLACK", 0},  {"BLUE", 1},     {"RED", 2},     {"MAGENTA", 3}, {"GREEN", 4}, {"CYAN", 5},    {"YELLOW", 6},
     {"WHITE", 7},  {"BRIGHT", 64},  {"FLASH", 128}, {"true", 1},    {"false", 0}, {"MIRROR", 64}, {"UPSIDE", 128},
-    {"SPECTRUM48", 48}, {"SPECTRUM128", 128}, {"PLUS3", 3}, {"PENTAGON", 1}, {"SCORPION", 4}, {"KAY", 5}, {"PROFI", 6}, {"ATM2", 2}, {"EVO", 7}, {"TSCONF", 8},
+    {"SPECTRUM48", 48}, {"SPECTRUM128", 128}, {"PLUS3", 3}, {"PENTAGON", 1}, {"SCORPION", 4}, {"KAY", 5}, {"PROFI", 6}, {"ATM2", 2}, {"EVO", 7}, {"TSCONF", 8}, {"NEXT", 9},
 };
 const char* const MODE_NAME[] = {"main", "crit", "isr"};
 
@@ -522,7 +524,7 @@ void Compiler::settle(Decl* g) {
     if (i) g->init = hoist(t, i, g);
     if (g->layout == Layout::SPLIT && !(is_arr(t) && is16(t->el) && t->n <= 256)) throw CompileError{g->line, "split tables hold up to 256 words"};
     if (g->layout == Layout::ALIGN && !(is_arr(t) && sizeof_(t) <= 65536)) throw CompileError{g->line, "aligned needs an array"};
-    if (g->layout == Layout::ALIGN && t->n > 256) g->layout = Layout::NO;
+    if (g->layout == Layout::ALIGN && t->n > 256) g->layout = Layout::NO, g->page = true; // it begins a page, but an index has two bytes
 }
 
 /** Where a pointer is wanted and a list is given, store the list on its own and use its address */
@@ -1313,7 +1315,7 @@ InstP Compiler::search(Decl* f, const string& label, Mode mode, int bank) {
                         vector<std::pair<Loc, Loc>> both;
                         if (slots.size() <= 7) {
                             for (Loc a : cands(s.ty, am))
-                                for (Loc b : cands(s2.ty, am)) both.emplace_back(a, b);
+                                for (Loc b : cands(s2.ty, with(am, k, a))) both.emplace_back(a, b); // the next spare one, if a took the first
                         } else if (is8(s.ty) == is8(s2.ty)) both = {{place_of(am, k2), place_of(am, k)}};
                         for (auto [a, b] : both) {
                             if ((a == place_of(am, k) && b == place_of(am, k2)) || (a == b && b != MEM)) continue;

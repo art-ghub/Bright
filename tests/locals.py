@@ -1,7 +1,7 @@
 """Random programs: at every statement, the locals that the .dbg file describes must have the values they have in a
 direct interpreter. python3 tests/locals.py [random] 0 1000"""
 
-import json, re
+import os, json, re
 import compiler, fuzz
 from fuzz import *
 
@@ -56,12 +56,17 @@ def stops(c, d):
     }
 
 
+# for another machine than the 48K: TARGET=next python3 tests/locals.py ...
+TARGET = f"target {os.environ['TARGET']}\n" if os.environ.get("TARGET") else ""
+
+
 def one(seed, n):
     R.seed(seed)
     irq = seed % 3 != 0
     src = re.sub(r"\{ (break|continue) \}", r"{\n\1\n}", Gen().prog())  # one statement in a line
     if irq:
         src = "var ticks: u8 = 0\ninterrupt fn tick() { ticks += 1 }\n" + src
+    src = TARGET + src
     try:
         c = Compiler(src, f"{seed}.bri")
         c.compile()
@@ -82,13 +87,14 @@ def one(seed, n):
     m.ticks_to_stop = 69888
     while True:
         if handled and m.pc in where:  # past the breakpoint with one instruction
-            left, at = m.ticks_to_stop, m.pc
-            m.clear_breakpoint(at)
-            m.ticks_to_stop = 1
-            m.run()
-            m.set_breakpoint(at)
-            used = 1 - m.ticks_to_stop if m.ticks_to_stop <= 1 else 1 + (1 << 32) - m.ticks_to_stop
-            m.ticks_to_stop = max(1, left - (used if 0 < used < 40 else 10))
+            if not (e.next and e.z80n()):
+                left, at = m.ticks_to_stop, m.pc
+                m.clear_breakpoint(at)
+                m.ticks_to_stop = 1
+                m.run()
+                m.set_breakpoint(at)
+                used = 1 - m.ticks_to_stop if m.ticks_to_stop <= 1 else 1 + (1 << 32) - m.ticks_to_stop
+                m.ticks_to_stop = max(1, left - (used if 0 < used < 40 else 10))
         m.run()
         handled = False
         if m.ticks_to_stop == 0 or m.ticks_to_stop > 69888:
@@ -101,6 +107,8 @@ def one(seed, n):
         if m.pc == end:
             break
         if m.pc not in where:
+            if e.next:
+                e.z80n()
             continue
         handled = True
         line = where[m.pc]

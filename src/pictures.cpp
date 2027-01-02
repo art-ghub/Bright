@@ -117,7 +117,7 @@ Sym Compiler::drawfn(Decl* s, Sym mode, const string& back, FnGen& gen) {
     if (!buf.empty()) {
         Decl* g = globals.get(sym(buf));
         if (!g || g->k != Decl::GLOBAL || !is_arr(g->ty)) gen.err(repr(buf) + " is not a buffer (a page-aligned u8[N] with 32 bytes per line)");
-        if ((g->addr < 0 || g->addr & 255) && g->layout == Layout::NO) gen.err(buf + " must start on a page: place it with \"at\", for example at $6000");
+        if ((g->addr < 0 || g->addr & 255) && g->layout == Layout::NO && !g->page) gen.err(buf + " must start on a page: place it with \"at\", for example at $6000");
     }
     string src = cat("fn ", nm, "(x: u8, y: u8", s->frames > 1 ? ", f: u8" : "", ") {\n");
     // with a buffer y is finished with sooner, which leaves a register for the sprite pointer
@@ -673,7 +673,7 @@ Sym Compiler::loosefn(Sym buf, bool flip, FnGen& gen) {
     Keep keep;
     Decl* g = globals.get(buf);
     if (!g || g->k != Decl::GLOBAL || !is_arr(g->ty)) gen.err(repr(*buf) + " is not a buffer (a page-aligned u8[N] with 32 bytes per line)");
-    if ((g->addr < 0 || g->addr & 255) && g->layout == Layout::NO) gen.err(*buf + " must start on a page: place it with \"at\", for example at $6000");
+    if ((g->addr < 0 || g->addr & 255) && g->layout == Layout::NO && !g->page) gen.err(*buf + " must start on a page: place it with \"at\", for example at $6000");
     int64_t lines = sizeof_(g->ty) / 32;
     if (lines < 1 || lines > 256) gen.err(cat(buf, " has ", lines, " lines; a buffer for loose sprites has 1 to 256"));
     Sym nm = sym(cat("draw_loose_", buf, flip ? "_flip" : ""));

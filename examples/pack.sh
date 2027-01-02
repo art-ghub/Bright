@@ -15,13 +15,13 @@ built=0
 for f in *.bri */build.sh; do
     if [ "$f" = Isometric/build.sh ]; then continue; fi
     case $f in
-        */*) name=$(dirname "$f"); sh "$f" --target all --spg > "$T/log" 2>&1 && ok=1 || ok=0 ;;
-        *) name=${f%.bri}; "$BRIGHT" "$f" --target all --spg > "$T/log" 2>&1 && ok=1 || ok=0 ;;
+        */*) name=$(dirname "$f"); sh "$f" --target all --spg --nex > "$T/log" 2>&1 && ok=1 || ok=0 ;;
+        *) name=${f%.bri}; "$BRIGHT" "$f" --target all --spg --nex > "$T/log" 2>&1 && ok=1 || ok=0 ;;
     esac
     if [ $ok = 1 ]; then
         echo "$name"
         built=$((built + 1))
-        for x in "${f%/*}"/*.z80 "${f%/*}"/*.tap "$name"*.z80 "$name"*.tap "$name"*.spg; do
+        for x in "${f%/*}"/*.z80 "${f%/*}"/*.tap "$name"*.z80 "$name"*.tap "$name"*.spg "$name"*.nex; do
             if [ -f "$x" ]; then mv "$x" "$T/pack/"; fi
         done
     else
@@ -35,13 +35,14 @@ cat > "$T/pack/README.txt" <<'TEXT'
 Programs made with Bright, https://github.com/art-ghub/Bright. The sources are in the folder examples there.
 
 Open a .z80 in an emulator. A .tap is for the 48K, also a real one.
-An .spg is for the ZX Evolution with the TS configuration.
+An .spg is for the ZX Evolution with the TS configuration, and a .nex for the ZX Spectrum Next.
 The end of the name tells the machine. Without one it is the 48K, or the 128K for banks and double128.
 
 glim          a puzzle platformer
 multicolour   new colours on every scan line. Take the file for your machine: the timing has to fit
 banks         prints a line from every memory bank
 double128     sprites on two screens, with a tune
+rotozoom      a picture that turns in 256 colours. Only for the Next
 tunnel        192 pictures in 3 megabytes, 50 a second. Only for the TS configuration
 fonts48       fonts of all sizes
 ship48        a ship among stars: O, P, Q and A move it

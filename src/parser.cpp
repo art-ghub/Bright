@@ -784,6 +784,13 @@ class Parser {
             n->b = expr();
             return n;
         }
+        if (w == "nextreg") {
+            Node* n = make(K::NextReg);
+            n->a = expr();
+            expect(",");
+            n->b = expr();
+            return n;
+        }
         if (w == "down") {
             Node* n = make(K::Down);
             n->n = ident();

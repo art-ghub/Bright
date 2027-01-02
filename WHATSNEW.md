@@ -1,5 +1,18 @@
 # What's new in Bright
 
+## 0.1.3
+
+**ZX Spectrum Next**
+
+- `target next`, with 1024K or `ram 2048`. `--nex` writes a file for the real machine.
+- The compiler uses the new instructions of its processor: `mul()`, `scr()`, `down`, shifts, products and array elements are faster there. Nothing has to be changed in the source.
+- `nextreg $07, 3` writes a register of the machine, and `asm` knows all new instructions.
+- `examples/rotozoom.bri` turns and zooms a picture in 256 colours.
+
+**Fixed**
+
+- `aligned` did nothing for arrays with more than 256 elements. They begin at a page boundary now.
+
 ## 0.1.2
 
 **Memory has its own line**

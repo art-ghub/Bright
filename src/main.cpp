@@ -17,7 +17,7 @@ static const char* USAGE = R"(Bright compiler: .bri -> .asm, .map, .z80 and, for
 
 usage: bright game.bri [options]
     --target NAME      build for this machine: 48, 128, plus3, pentagon, scorpion, kay, profi, atm2,
-                       evo or tsconf. The source must list it after "target".
+                       evo, tsconf or next. The source must list it after "target".
     --ram SIZE         build for this much memory, in K. The source must list it after "ram".
     --target all       build for every machine and size the source lists
     --set NAME=VALUE   change a "const NAME" of the source; --set NAME is the same as NAME=1
@@ -26,6 +26,7 @@ usage: bright game.bri [options]
     --report           print the cost of every function and the memory map
     --sna              write a .sna snapshot too (48K and 128K): memory without packing, for tools
     --spg              write an .spg file too (tsconf): what the real machine loads
+    --nex              write a .nex file too (next): what the real machine loads
     --sld              write .sld and .dbg files too: they let a debugger show this source, see LANGUAGE.md
     --asm-only         write only the .asm file
 )";
@@ -61,7 +62,7 @@ static void find_prelude(const char* name) {
 
 struct Flags {
     int random = 0; // for tests
-    bool report = false, asm_only = false, small = false, sna = false, spg = false, sld = false;
+    bool report = false, asm_only = false, small = false, sna = false, spg = false, nex = false, sld = false;
     bool all = false; // this is one of many machines
 };
 
@@ -90,11 +91,13 @@ static int build(const string& path, string base, const string& target, int ram,
     o.debug = flags.sld;
     o.random = flags.random;
     Compiler c(path, o);
-    vector<uint8_t> spg;
+    vector<uint8_t> spg, nex;
     try {
         c.load(src.str());
         c.compile();
-        if (flags.spg && c.machine->whole) spg = c.spg();
+        bool tsconf = c.machine->whole && !c.machine->z80n;
+        if (flags.spg && tsconf) spg = c.spg();
+        if (flags.nex && c.machine->z80n) nex = c.nex();
     } catch (CompileError& e) {
         vector<Found> found = e.all;
         if (found.empty()) found.push_back({c.cur, e.line, e.msg});
@@ -106,7 +109,8 @@ static int build(const string& path, string base, const string& target, int ram,
         return 1;
     }
     tell("warning", c.warnings);
-    if (flags.spg && !flags.all && !c.machine->whole) std::cerr << "there is no .spg for the " << c.machine->name << ", it is only for tsconf\n";
+    if (flags.nex && !flags.all && nex.empty()) std::cerr << "there is no .nex for the " << c.machine->name << ", it is only for next\n";
+    if (flags.spg && !flags.all && spg.empty()) std::cerr << "there is no .spg for the " << c.machine->name << ", it is only for tsconf\n";
     targets = c.targets;
     if (c.target != c.first) base += "-" + c.target; // the first machine gets the plain name
     string names;
@@ -124,6 +128,7 @@ static int build(const string& path, string base, const string& target, int ram,
     if (!flags.asm_only) {
         write(".z80", c.z80());
         if (!spg.empty()) write(".spg", spg);
+        if (!nex.empty()) write(".nex", nex);
         if (flags.sna && c.machine->banks() <= 8) write(".sna", c.sna());
         if (!c.paged) write(".tap", c.tap());
         if (flags.sld) write(".sld", c.sld()), write(".dbg", c.dbg());
@@ -171,6 +176,7 @@ int main(int argc, char** argv) {
         else if (a == "--small") flags.small = true;
         else if (a == "--sna") flags.sna = true;
         else if (a == "--spg") flags.spg = true;
+        else if (a == "--nex") flags.nex = true;
         else if (a == "--sld") flags.sld = true;
         else if (a[0] == '-') {
             std::cerr << "unknown option " << a << "\n";

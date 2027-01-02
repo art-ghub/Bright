@@ -4,7 +4,7 @@
 //   bright examples/banks.bri --target scorpion256   banks-scorpion256.z80
 //   bright examples/banks.bri --target all           all machines of the next line, in all these sizes
 
-target 128, scorpion, kay, pentagon, profi, evo, tsconf
+target 128, scorpion, kay, pentagon, profi, evo, tsconf, next
 ram 128, 256, 512, 1024
 
 var row: u8 = 3
@@ -38,6 +38,8 @@ when BANKS > 16 {
 }
 when BANKS > 32 {
     bank 32 { table text32: u8[_] = "BANK 32: BEYOND 512K" }
+}
+when BANKS > 48 { // the ZX Spectrum Next has 48 of them for programs
     bank 63 { table text63: u8[_] = "BANK 63: THE LAST OF 1024K" }
 }
 
@@ -64,6 +66,8 @@ fn main() {
     }
     if BANKS > 32 {
         with bank 32 { line(&text32, MAGENTA) }
+    }
+    if BANKS > 48 {
         with bank 63 { line(&text63, MAGENTA) }
     }
 }

@@ -324,6 +324,7 @@ struct FnGen {
     void s_stack(Node* s, const vector<Slot*>& inh);
     void s_push(Node* s);
     void s_out(Node* s);
+    void s_nextreg(Node* s);
     void s_down(Node* s);
     void s_asm(Node* s);
     void s_draw(Node* s);

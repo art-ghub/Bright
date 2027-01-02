@@ -243,6 +243,7 @@ void FnGen::statement(Node* s, const vector<Slot*>& inh) {
             if (why.empty()) why = cat("line ", line, ": wait frame");
             return;
         case K::Out: return s_out(s);
+        case K::NextReg: return s_nextreg(s);
         case K::Down: return s_down(s);
         case K::Asm: return s_asm(s);
         case K::Draw: return s_draw(s);
@@ -1033,6 +1034,12 @@ void FnGen::pageout(const char* port) {
  *  uses the bank until the last write, and every write is repeated after such an interrupt. */
 void FnGen::setbank(int n, int old) {
     const Machine& m = *C.machine;
+    if (m.z80n) {
+        if (n == old && n >= 0) return;
+        emit(n == UNKNOWN ? "ld a,(bank_mapped)" : "ld a," + fmt(n));
+        if (n != UNKNOWN && mode != Mode::ISR) emit("ld (bank_mapped),a");
+        return em("add a,a", "nextreg $56,a", "inc a", "nextreg $57,a"); // two pages of 8K
+    }
     for (size_t i = 0; i < m.ports.size(); i++) {
         if (!m.pages(i) || (n != UNKNOWN && old != UNKNOWN && old != VARIED && m.port_value(i, n) == m.port_value(i, old))) continue;
         string copy = "(" + m.port_copy(i) + ")";
@@ -1058,6 +1065,11 @@ static string bank_now(Mode mode) { return mode == Mode::ISR ? "(bank_now_isr)" 
 /** Map the bank whose number is in bank_now. The same order of writes as in setbank, for the same reason. */
 void FnGen::mapbank() {
     const Machine& m = *C.machine;
+    if (m.z80n) {
+        emit("ld a," + bank_now(mode));
+        if (mode != Mode::ISR) emit("ld (bank_mapped),a");
+        return em("add a,a", "nextreg $56,a", "inc a", "nextreg $57,a");
+    }
     bool keep = !free(BC);
     if (keep) emit("push bc");
     string now = "ld a," + bank_now(mode);
@@ -1144,7 +1156,8 @@ void FnGen::s_flip() {
     if (!C.machine->banks()) err("flip needs \"target 128\" or a bigger machine");
     auto go = [&] {
         em("ld a,(port_7ffd)", "xor 8", "ld (port_7ffd),a");
-        if (C.machine->whole) { // $7FFD would change the bank too. This one is the number of the bank that is shown: 5 or 7
+        if (C.machine->z80n) em("add a,a", "add a,a", "add a,a", "and $40", "nextreg $69,a");
+        else if (C.machine->whole) { // $7FFD would change the bank too. This one is the number of the bank that is shown: 5 or 7
             em("rrca", "rrca", "and 2", "or 5");
             pageout("$01AF");
         } else pageout();
@@ -1191,6 +1204,18 @@ void FnGen::s_push(Node* s) {
     emit(cat("push ", h.l));
 }
 
+/** nextreg R, V: write a register of the ZX Spectrum Next */
+void FnGen::s_nextreg(Node* s) {
+    if (!C.machine->z80n) err("nextreg needs \"target next\"");
+    int64_t reg = number(s->a, "the register");
+    if (reg < 0 || reg > 255) err("registers have numbers from 0 to 255");
+    if (reg == 0x56 || reg == 0x57) err("use \"with bank\" to map memory; a raw write would desynchronise what the program knows");
+    if (Val v = fold(s->b)) return emit("nextreg " + fmt(reg) + "," + imm8(v));
+    fits(s->b, T_u8, "the value");
+    gen8(s->b);
+    emit("nextreg " + fmt(reg) + ",a");
+}
+
 void FnGen::s_out(Node* s) {
     directcall(nullptr);
     Val p = fold(s->a);
@@ -1225,6 +1250,8 @@ void FnGen::s_down(Node* s) {
     if (is_idx(p)) no("down needs bc, de or hl");
     auto go = [&](Loc p) {
         Loc lo = lo_of(p), hi = hi_of(p);
+        if (C.machine->z80n && !s->cell && p == HL) return emit("pixeldn");
+        if (C.machine->z80n && !s->cell && p == DE) return em("ex de,hl", "pixeldn", "ex de,hl");
         emit(cat("inc ", hi));
         if (s->cell) return;
         string l = lab();
@@ -1342,6 +1369,7 @@ void FnGen::s_asm(Node* s) {
         size_t sp = c.find(' ');
         t = lower(c.substr(0, sp)) + (sp == c.npos ? "" : c.substr(sp));
         try {
+            if (ins(t)->next && !C.machine->z80n) err("asm: only the ZX Spectrum Next has " + repr(t) + "; put it inside \"when MACHINE == NEXT\"");
             emit(t);
         } catch (OperandError&) {
             for (auto& m : memslots)
@@ -1351,7 +1379,7 @@ void FnGen::s_asm(Node* s) {
         Regs r = writes(t);
         hit |= r;
         if (starts(t, "call")) clob |= r;
-        for (const char* x : {"ldir", "lddr", "cpir", "cpdr", "otir", "inir", "halt"}) backward |= starts(t, x);
+        for (const char* x : {"ldir", "lddr", "ldpirx", "cpir", "cpdr", "otir", "inir", "halt"}) backward |= starts(t, x);
     }
     if (backward && s->cost >= 0) {
         w += s->cost;
